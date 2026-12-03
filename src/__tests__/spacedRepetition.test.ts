@@ -180,4 +180,17 @@ describe('spaced repetition (SM-2)', () => {
 
     expect(() => updateSpacedRepetition(item, 2.5)).toThrow('評分必須是 0 到 5 的整數');
   });
+
+  it('rounds interval to an integer for fractional EF products (e.g. 6 * 1.96 -> 12)', () => {
+    const item = buildItem({
+      easinessFactor: 1.96,
+      interval: 6,
+      repetitions: 2
+    });
+
+    const updated = updateSpacedRepetition(item, 4);
+
+    expect(updated.interval).toBe(12);
+    expect(Number.isInteger(updated.interval)).toBe(true);
+  });
 });

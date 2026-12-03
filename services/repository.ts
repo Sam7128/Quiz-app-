@@ -31,7 +31,7 @@ export interface IStorageRepository {
 
   // Questions
   getQuestions(bankId: string): Promise<Question[]>;
-  saveQuestions(bankId: string, questions: Question[]): Promise<void>;
+  saveQuestions(bankId: string, questions: Question[], options?: { forceDeleteAll?: boolean }): Promise<void>;
   deleteQuestionArtifacts(questionId: string): Promise<void>;
 
   // Mistakes

@@ -473,4 +473,61 @@ describe('BankManager Import & Export (Phase 3: Tasks 3.1 & 3.2)', () => {
       clearTimeoutSpy.mockRestore();
     });
   });
+
+  describe('BM-07: 題庫切換期間跨庫洗白防護', () => {
+    it('loadedBankId 與 currentBankId 不一致時阻斷 JSON 匯入與匯出，不寫入目標題庫', async () => {
+      await renderComponent({
+        currentBankId: 'bank-b',
+        loadedBankId: 'bank-a',
+        isQuestionsLoading: false,
+      });
+
+      const pasteBtn = screen.getByRole('button', { name: /貼上文字/i });
+      await act(async () => {
+        fireEvent.click(pasteBtn);
+      });
+
+      const textarea = screen.getByPlaceholderText(/在此貼上 AI 生成的 JSON 代碼/i);
+      await act(async () => {
+        fireEvent.change(textarea, {
+          target: {
+            value: JSON.stringify([{ question: 'Cross-bank leak', options: ['A', 'B'], answer: 'A' }]),
+          },
+        });
+      });
+
+      const importBtn = screen.getByRole('button', { name: /匯入文字內容/i });
+      await act(async () => {
+        fireEvent.click(importBtn);
+      });
+
+      expect(mockRepository.saveQuestions).not.toHaveBeenCalled();
+      expect(mockToast.error).toHaveBeenCalledWith('題庫正在切換載入中，請稍後再試');
+    });
+
+    it('isQuestionsLoading 為 true 時阻斷匯出與刪題，不觸發儲存或下載', async () => {
+      const createObjectUrlSpy = vi.spyOn(URL, 'createObjectURL').mockReturnValue('blob:blocked');
+      await renderComponent({
+        currentBankId: 'bank-b',
+        loadedBankId: 'bank-a',
+        isQuestionsLoading: true,
+      });
+
+      const exportBtn = screen.getByRole('button', { name: /下載 \.JSON/i });
+      await act(async () => {
+        fireEvent.click(exportBtn);
+      });
+      expect(createObjectUrlSpy).not.toHaveBeenCalled();
+      expect(mockToast.error).toHaveBeenCalledWith('題庫正在切換載入中，請稍後再匯出');
+
+      const deleteQuestionBtn = screen.getAllByText('刪除')[0].closest('button')!;
+      await act(async () => {
+        fireEvent.click(deleteQuestionBtn);
+      });
+      expect(mockConfirm).not.toHaveBeenCalled();
+      expect(mockRepository.saveQuestions).not.toHaveBeenCalled();
+
+      createObjectUrlSpy.mockRestore();
+    });
+  });
 });

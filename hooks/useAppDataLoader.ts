@@ -7,7 +7,6 @@ interface UseAppDataLoaderProps {
     repository: IStorageRepository;
     dispatch: React.Dispatch<AppAction>;
     refreshBanksData: () => Promise<BankMetadata[]>;
-    selectedQuizBankIds: string[];
     editingBankId: string | null;
     loading: boolean;
 }
@@ -16,13 +15,13 @@ export const useAppDataLoader = ({
     repository,
     dispatch,
     refreshBanksData,
-    selectedQuizBankIds,
     editingBankId,
     loading
 }: UseAppDataLoaderProps) => {
-    const [quizPoolQuestions, setQuizPoolQuestions] = useState<Question[]>([]);
     const [editingQuestions, setEditingQuestions] = useState<Question[]>([]);
-    const loadVersionRef = useRef(0);
+    const [editingQuestionsBankId, setEditingQuestionsBankId] = useState<string | null>(null);
+    const [isEditingQuestionsLoading, setIsEditingQuestionsLoading] = useState(false);
+    const editingLoadVersionRef = useRef(0);
 
     // Initialization: Auth & Initial Banks
     useEffect(() => {
@@ -46,40 +45,29 @@ export const useAppDataLoader = ({
         void init();
     }, [loading, refreshBanksData, dispatch]);
 
-    const loadQuizPool = useCallback(async () => {
-        const version = ++loadVersionRef.current;
-        if (selectedQuizBankIds.length === 0) {
-            setQuizPoolQuestions([]);
-            return;
-        }
-        try {
-            const arrays = await Promise.all(
-                selectedQuizBankIds.map(id => repository.getQuestions(id))
-            );
-            if (version !== loadVersionRef.current) return;
-            setQuizPoolQuestions(arrays.flat());
-        } catch (error) {
-            console.error('Failed to load quiz pool questions', error);
-            if (version !== loadVersionRef.current) return;
-            setQuizPoolQuestions([]);
-        }
-    }, [repository, selectedQuizBankIds]);
-
-    useEffect(() => {
-        void loadQuizPool();
-    }, [loadQuizPool]);
-
     const loadEditingQuestions = useCallback(async () => {
+        const version = ++editingLoadVersionRef.current;
         if (!editingBankId) {
             setEditingQuestions([]);
+            setEditingQuestionsBankId(null);
+            setIsEditingQuestionsLoading(false);
             return;
         }
+        setIsEditingQuestionsLoading(true);
         try {
             const questions = await repository.getQuestions(editingBankId);
+            if (version !== editingLoadVersionRef.current) return;
             setEditingQuestions(questions);
+            setEditingQuestionsBankId(editingBankId);
         } catch (error) {
             console.error('Failed to load editing questions', error);
+            if (version !== editingLoadVersionRef.current) return;
             setEditingQuestions([]);
+            setEditingQuestionsBankId(null);
+        } finally {
+            if (version === editingLoadVersionRef.current) {
+                setIsEditingQuestionsLoading(false);
+            }
         }
     }, [editingBankId, repository]);
 
@@ -87,5 +75,5 @@ export const useAppDataLoader = ({
         void loadEditingQuestions();
     }, [loadEditingQuestions]);
 
-    return { quizPoolQuestions, editingQuestions };
+    return { editingQuestions, editingQuestionsBankId, isEditingQuestionsLoading };
 };

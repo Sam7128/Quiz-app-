@@ -18,7 +18,7 @@ import { isMultipleAnswer } from '../utils/typeGuards';
 import { ChunkMeta } from '../types/battleTypes';
 
 interface QuizCardProps {
-  question: Question;
+  question?: Question;
   currentIndex: number;
   totalQuestions: number;
   onAnswer: (isCorrect: boolean, selectedOption: string | string[]) => void;
@@ -27,6 +27,8 @@ interface QuizCardProps {
   onExit: () => void;
   gameMode: boolean;
   chunkMeta?: ChunkMeta;
+  // ponytail: Phase 3 整合重寫 QuizCard 測試後轉必填
+  quizSessionId?: string;
 }
 
 // Motion variants extracted for stability
@@ -53,7 +55,8 @@ const QuizCardComponent: React.FC<QuizCardProps> = ({
   isLastQuestion,
   onExit,
   gameMode,
-  chunkMeta
+  chunkMeta,
+  quizSessionId
 }) => {
   const [selectedOptions, setSelectedOptions] = useState<string[]>([]);
   const [showHint, setShowHint] = useState(false);
@@ -76,8 +79,26 @@ const QuizCardComponent: React.FC<QuizCardProps> = ({
   const hasSeenPresentationEventRef = useRef(false);
   const isSubmittingRef = useRef(false);
   const isAnsweredRef = useRef(false);
+  const isAdvancingRef = useRef(false);
   const lastChunkBoundaryRef = useRef<string | null>(null);
   const lastGameModeRef = useRef<boolean | null>(null);
+
+  const clearPendingTimers = () => {
+    if (timerRef.current) {
+      clearTimeout(timerRef.current);
+      timerRef.current = null;
+    }
+    if (explanationTimerRef.current) {
+      clearTimeout(explanationTimerRef.current);
+      explanationTimerRef.current = null;
+    }
+    if (restModalTimerRef.current) {
+      clearTimeout(restModalTimerRef.current);
+      restModalTimerRef.current = null;
+    }
+    isWaitingForBattlePresentationRef.current = false;
+    hasSeenPresentationEventRef.current = false;
+  };
 
   const { unlockedIds } = useAchievements();
 
@@ -108,11 +129,12 @@ const QuizCardComponent: React.FC<QuizCardProps> = ({
     isInitialized,
     triggerAnswer,
     startBattle,
+    resumeBattle,
     endBattle,
     resetForNewChunk,
     activePresentationEvent,
     completePresentationEvent,
-  } = useBattleSystem();
+  } = useBattleSystem({ quizSessionId });
 
   // 戰鬥模式演出監聽與自動切題協調
   useEffect(() => {
@@ -126,14 +148,14 @@ const QuizCardComponent: React.FC<QuizCardProps> = ({
       if (timerRef.current) clearTimeout(timerRef.current);
       timerRef.current = setTimeout(() => {
         timerRef.current = null;
-        onNext();
+        handleNext();
       }, 400);
     }
   }, [activePresentationEvent, gameMode, onNext]);
 
   const chunkBoundaryKey = chunkMeta
     ? `${chunkMeta.sessionId}:${chunkMeta.chunkIndex}`
-    : 'single';
+    : (quizSessionId ?? 'single');
   const hasChunkMeta = chunkMeta !== undefined;
 
   // 初始化／停止戰鬥；只用穩定 chunk token，避免 rerender 重置。
@@ -153,76 +175,77 @@ const QuizCardComponent: React.FC<QuizCardProps> = ({
     if (lastChunkBoundaryRef.current === chunkBoundaryKey) return;
     lastChunkBoundaryRef.current = chunkBoundaryKey;
 
+    const hasSameSessionProgress = Boolean(
+      battleState.progress
+      && (!quizSessionId || battleState.progress.sessionId === quizSessionId),
+    );
+
     if (hasChunkMeta) {
-      resetForNewChunk();
+      if (battleState.progress && quizSessionId && battleState.progress.sessionId === quizSessionId) {
+        if (!battleState.isActive) {
+          // ponytail: Phase 3 整合重寫 QuizCard 測試後轉必填
+          resumeBattle?.();
+        }
+      } else {
+        resetForNewChunk();
+      }
+    } else if (hasSameSessionProgress) {
+      if (!battleState.isActive) {
+        // ponytail: Phase 3 整合重寫 QuizCard 測試後轉必填
+        resumeBattle?.();
+      }
     } else if (!battleState.isActive) {
       startBattle();
     }
-  }, [battleState.isActive, chunkBoundaryKey, endBattle, gameMode, hasChunkMeta, isInitialized, resetForNewChunk, startBattle]);
+  }, [battleState.isActive, battleState.progress, chunkBoundaryKey, endBattle, gameMode, hasChunkMeta, isInitialized, quizSessionId, resetForNewChunk, resumeBattle, startBattle]);
 
   // Detect if question is multiple choice
   const isMultiple = useMemo(() => {
+    if (!question) return false;
     return question.type === 'multiple' || isMultipleAnswer(question);
   }, [question]);
 
   // Normalize correct answer to array
   const correctAnswers = useMemo(() => {
+    if (!question) return [];
     if (isMultipleAnswer(question)) return question.answer;
     return [question.answer];
   }, [question]);
 
   // Shuffle options
   const currentOptions = useMemo(() => {
+    if (!question) return [];
     const arr = [...question.options];
     for (let i = arr.length - 1; i > 0; i--) {
       const j = Math.floor(Math.random() * (i + 1));
       [arr[i], arr[j]] = [arr[j], arr[i]];
     }
     return arr;
-  }, [question.options]);
+  }, [question]);
 
   useEffect(() => {
-    if (timerRef.current) {
-      clearTimeout(timerRef.current);
-      timerRef.current = null;
-    }
-    // ✅ W-05: 換題時重置解析與休息計時器
-    if (explanationTimerRef.current) {
-      clearTimeout(explanationTimerRef.current);
-      explanationTimerRef.current = null;
-    }
-    if (restModalTimerRef.current) {
-      clearTimeout(restModalTimerRef.current);
-      restModalTimerRef.current = null;
-    }
-    isWaitingForBattlePresentationRef.current = false;
-    hasSeenPresentationEventRef.current = false;
+    clearPendingTimers();
     setSelectedOptions([]);
     setShowHint(false);
     setIsAnswered(false);
     isAnsweredRef.current = false;
     isSubmittingRef.current = false;
+    isAdvancingRef.current = false;
     setShowExplanation(false);
     setFeedback('none');
   }, [question]);
 
   const handleNext = () => {
-    if (timerRef.current) {
-      clearTimeout(timerRef.current);
-      timerRef.current = null;
-    }
-    // ✅ W-05: 手動切題時立即清除
-    if (explanationTimerRef.current) {
-      clearTimeout(explanationTimerRef.current);
-      explanationTimerRef.current = null;
-    }
-    if (restModalTimerRef.current) {
-      clearTimeout(restModalTimerRef.current);
-      restModalTimerRef.current = null;
-    }
-    isWaitingForBattlePresentationRef.current = false;
-    hasSeenPresentationEventRef.current = false;
+    if (isAdvancingRef.current) return;
+    isAdvancingRef.current = true;
+    clearPendingTimers();
     onNext();
+  };
+
+  const handleExit = () => {
+    isAdvancingRef.current = true;
+    clearPendingTimers();
+    onExit();
   };
 
   // Keyboard shortcuts
@@ -248,7 +271,7 @@ const QuizCardComponent: React.FC<QuizCardProps> = ({
       }
     },
     onToggleHint: () => setShowHint(!showHint),
-    onExit
+    onExit: handleExit
   });
 
   const handleOptionClick = (option: string) => {
@@ -322,13 +345,13 @@ const QuizCardComponent: React.FC<QuizCardProps> = ({
           timerRef.current = setTimeout(() => {
             isWaitingForBattlePresentationRef.current = false;
             timerRef.current = null;
-            onNext();
+            handleNext();
           }, 2000);
         } else {
           // 標準模式：延遲 800ms
           timerRef.current = setTimeout(() => {
             timerRef.current = null;
-            onNext();
+            handleNext();
           }, 800);
         }
       }
@@ -404,7 +427,15 @@ const QuizCardComponent: React.FC<QuizCardProps> = ({
     return null;
   };
 
-  const progress = ((currentIndex + 1) / totalQuestions) * 100;
+  const progress = totalQuestions > 0 ? ((currentIndex + 1) / totalQuestions) * 100 : 0;
+
+  if (!question) {
+    return (
+      <div className="max-w-2xl mx-auto w-full px-4 md:px-0 py-12 text-center text-slate-500">
+        題目載入中或已完成
+      </div>
+    );
+  }
 
   return (
     <div className="max-w-2xl mx-auto w-full px-4 md:px-0">
@@ -464,7 +495,7 @@ const QuizCardComponent: React.FC<QuizCardProps> = ({
         }}
         onStop={() => {
           setShowRestModal(false);
-          onExit();
+          handleExit();
         }}
       />
 

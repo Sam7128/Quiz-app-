@@ -1,14 +1,12 @@
 ---
 name: plan-stress-test
 description: >-
-  Deep stress test an OpenSpec change plan — 8-phase analysis engine with 11 audit dimensions,
-  quantitative severity scoring (RPN), cascading failure analysis, adversarial multi-role review,
-  5-Why root cause analysis, and auto-scaling question depth by change size (S/M/L).
-  Use this skill to surface hidden risks, implicit assumptions, and architectural weaknesses
-  that the plan author didn't consider.
+  Deep stress test an OpenSpec change plan (v2.1) — 8-phase code-grounded analysis engine with
+  11 audit dimensions, RPN scoring, Non-Goals scope firewall, non-saturating health score with
+  decoupled release verdict, deployment-profile adaptive benchmark engineering, and Stage-2 handoff.
 ---
 
-# Plan Stress Test v2.0 — Deep Analysis Engine
+# Plan Stress Test v2.1 — Grounded, Profile-Adaptive Deep Analysis Engine
 
 You are simultaneously inhabiting **5 adversarial roles**. For every plan artifact you analyze, you MUST think from ALL five perspectives before concluding any dimension is clean.
 
@@ -24,18 +22,18 @@ You are simultaneously inhabiting **5 adversarial roles**. For every plan artifa
 
 ## Absolute Rules
 
-1. **Immutability**: Do NOT modify original plan files (proposal.md, design.md, tasks.md, specs/).
-2. **Completeness**: Do NOT skip any module — every module must appear in the test matrix.
-3. **Governance**: Do NOT skip any GATE — if a GATE fails, STOP and report to the user.
-4. **Platform Integrity**: Do NOT use bash/zsh syntax — this is Windows (PowerShell/pwsh).
-5. **Persistence**: Do NOT output only to console — files MUST be written to the change directory.
-6. **Traceability**: Every finding must link to a specific requirement, design element, or task.
-7. **Format Adherence**: MUST use templates in `references/` for all outputs.
-8. **Quantitative Scoring**: Every finding MUST have an RPN score (Impact × Likelihood × Detectability). Do NOT use subjective H/M/L without calculating RPN first. See `references/severity-matrix.md`.
-9. **Actionability**: Every identified risk must include a concrete, specific mitigation — not vague advice.
-10. **Depth**: For every CRITICAL or HIGH finding, MUST perform 5-Why root cause analysis (minimum 3 levels deep).
-11. **Scale Awareness**: MUST auto-detect change scale (S/M/L) and adjust question depth per `references/probing-questions.md`.
-12. **Adversarial Coverage**: MUST document at least ONE adversarial scenario per role in the report.
+1. **Immutability**: Do NOT modify original plan files (`proposal.md`, `design.md`, `tasks.md`, `specs/`).
+2. **Code Grounding & Evidence Tagging**: When running inside a workspace (or when source files are attached), MUST read-only inspect the core source files and existing test files referenced by `design.md`/`tasks.md`. Every finding MUST carry `[CODE-VERIFIED]` (with exact `file:line`) or `[PLAN-INFERRED]`. In `PLAN-ONLY` mode, NEVER fabricate source line numbers.
+3. **Scope Firewall (Non-Goals & Topology)**: Respect `proposal.md` Non-Goals and the project's Deployment Profile. Findings that fall outside Non-Goals, belong to later phases, or assume an incompatible topology (e.g., distributed locks or cloud APM for a local single-node app) MUST NOT be scored as CRITICAL/HIGH and MUST deduct **0 points** from Health Score — place them in `Out-of-Scope / Follow-up Backlog`.
+4. **Anti-Bloat & Single-Source Findings**: Do NOT copy-paste the same finding across 5–7 sections. Risk Register and Mitigation Action Plan are merged into one table; Clean/N/A dimensions go into one summary table; 5-Why is reserved for systemic root causes only. Target a concise, high-SNR report (~15–25 KB). **Profile A Lean Mode**: When `Profile A (Local / Single-Node App)` is detected, target a **soft formatting cap of 15–20 KB** for `stress-test-report.md` — retain `STRESS_HANDOFF_ITEMS`, the single `[CODE-VERIFIED]` Risk & Mitigation table, and a concise Test Matrix, while omitting redundant Mermaid cascade diagrams and padded 5-Why prose unless a genuine systemic multi-hop failure exists. **NEVER omit or drop any real `[CODE-VERIFIED]` High/Critical finding to hit the byte target.**
+5. **Governance**: Do NOT skip any GATE — if a GATE fails, STOP and report to the user.
+6. **Platform Integrity**: Do NOT use bash/zsh syntax — this is Windows (PowerShell/pwsh).
+7. **Persistence**: Do NOT output only to console — files MUST be written to the change directory.
+8. **Traceability & Format Adherence**: Every finding must link to a requirement, design element, task, or verified source location, using templates in `references/`.
+9. **Quantitative Scoring & Decoupled Verdict**: Every finding MUST have an RPN score (`Impact × Likelihood × Detectability`). Calculate the non-saturating Health Score (`round(100 * exp(-W / 80))`) on In-Scope findings only, and determine the independent Release Verdict (`GO` / `FIX-SPEC-FIRST` / `REDESIGN`) per `references/severity-matrix.md`.
+10. **Actionability**: Every identified risk must include a concrete, specific mitigation — never vague advice like "improve error handling".
+11. **Scale & Profile Awareness**: MUST auto-detect both Change Scale (`S/M/L`) and Deployment Profile (`Profile A: Local/Single-Node` vs `Profile B: Multi-Tenant/Distributed`) per `references/probing-questions.md`.
+12. **Adversarial Coverage & Stage-2 Handoff**: MUST document at least ONE adversarial scenario per role and emit a machine-readable `STRESS_HANDOFF_ITEMS` checklist for Stage 2 (`ACCEPTED` / `REJECTED`).
 
 ---
 
@@ -48,139 +46,101 @@ You are simultaneously inhabiting **5 adversarial roles**. For every plan artifa
 
 ---
 
-### Phase 2: INGEST & CROSS-VALIDATE
-- **Action**: Read ALL plan artifacts completely:
-  - `proposal.md` — What and why
-  - `design.md` — How (architecture)
-  - `tasks.md` — Implementation steps
-  - `specs/` directory — Formal specifications (if exists)
-- **Cross-Validation**: For every feature/component mentioned in any artifact:
-  - Does proposal.md mention it? ✅/❌
-  - Does design.md define its architecture? ✅/❌
-  - Does tasks.md have implementation steps? ✅/❌
-  - Are there terminology conflicts between artifacts?
-- **Output**: Populate the Cross-Validation Matrix in the stress test report.
-- **GATE 2**: Are all three core artifacts (proposal, design, tasks) present and readable? Are there any CRITICAL contradictions between artifacts? → FAIL if core artifacts missing.
+### Phase 2: INGEST, CODE-GROUND & CROSS-VALIDATE
+- **Action**:
+  1. Read ALL plan artifacts completely: `proposal.md`, `design.md`, `tasks.md`, and `specs/` directory.
+  2. Extract the explicit **Non-Goals / Out-of-Scope** list from `proposal.md`.
+  3. **Code Grounding**:
+     - If workspace source files are accessible (or `src__*.md` source bundles are attached), declare `Execution Mode: Code-Grounded` and read-only inspect the key source files and existing tests referenced in `design.md`/`tasks.md` to verify signatures, lock orders, callers, and data flows.
+     - If no source files are accessible, declare `Execution Mode: Plan-Only` and strictly tag all findings `[PLAN-INFERRED]`.
+  4. **Cross-Validation**: Check consistency across `proposal.md ↔ design.md ↔ tasks.md ↔ specs/` and populate Section 2.
+- **GATE 2**: Are all core artifacts (`proposal`, `design`, `tasks`) present and readable? Are there any CRITICAL contradictions? → FAIL if core artifacts missing.
 
 ---
 
-### Phase 3: SCALE DETECTION & DEPENDENCY GRAPH
-- **Action — Scale Detection**:
-  - Read `references/probing-questions.md` — Section "Change Scale Detection Rules"
-  - Analyze the ingested artifacts and classify as **Small**, **Medium**, or **Large**
-  - State the classification and rationale explicitly: `📏 Change Scale: [S/M/L] — Rationale: [reason]`
+### Phase 3: SCALE, PROFILE & DEPENDENCY GRAPH
+- **Action — Scale & Deployment Profile Detection**:
+  - Read `references/probing-questions.md` — Sections "Change Scale Detection Rules" and "Deployment Profile & Scope Filtering Rules".
+  - State Scale: `📏 Change Scale: [S/M/L] — Rationale: [reason]`
+  - State Profile: `🏗️ Deployment Profile: [Profile A: Local/Single-Node | Profile B: Multi-Tenant/Distributed] — Rationale: [reason]`
 - **Action — Dependency Graph**:
-  - Map ALL modules/components mentioned in design.md
-  - Identify explicit dependencies (stated in design) and implicit dependencies (inferred from data flow)
-  - Calculate fan-in and fan-out for each node
-  - Identify single points of failure (SPOF): nodes where failure cascades to 3+ other modules
-  - Identify circular dependencies
-  - Generate Mermaid diagram
-- **Output**: Populate Dependency Graph section (3.1–3.4) in the stress test report.
-- **GATE 3**: Is the dependency graph complete (all modules from design.md represented)? Are there any circular dependencies? → WARNING if circular dependencies found (continue but flag).
+  - Map modules/components touched in `design.md`, identify fan-in/fan-out, SPOFs (≥3 dependents), circular dependencies, and implicit dependencies.
+  - Generate Mermaid diagram and Dependency Table (Section 3).
+- **GATE 3**: Is the dependency graph complete? Are there circular dependencies? → WARNING if circular dependencies found (continue but flag).
 
 ---
 
 ### Phase 4: DEEP STRESS TEST — 11-Dimension Audit
-- **Reference**: Read `references/probing-questions.md` — apply questions filtered by the detected scale.
-  - Scale `[S]` → Only 🔴 CRITICAL questions (~30)
-  - Scale `[M]` → 🔴 CRITICAL + `[M]` tagged questions (~65)
-  - Scale `[L]` → ALL questions (~110)
-- **Procedure**: For each of the 11 dimensions:
-  1. Read the dimension's questions from `references/probing-questions.md`
-  2. Answer each applicable question by analyzing the plan artifacts
-  3. If the answer reveals a gap, weakness, or risk → create a **Finding**
-  4. Score each Finding using `references/severity-matrix.md` (Impact × Likelihood × Detectability = RPN)
-  5. For each CRITICAL (RPN ≥ 75) or HIGH (RPN 50–74) finding → perform **5-Why analysis** (minimum 3 layers)
-  6. If a question is not applicable → mark it `N/A` with a one-line justification
-- **The 11 Dimensions**:
-  - D1: 需求完整性 (Requirement Completeness)
-  - D2: 設計一致性 (Design Consistency)
-  - D3: 邊界條件與極端輸入 (Boundary Conditions & Extreme Inputs)
-  - D4: 併發與競態條件 (Concurrency & Race Conditions)
-  - D5: 錯誤處理與故障恢復 (Error Handling & Fault Recovery)
-  - D6: 安全攻擊面分析 (Security Attack Surface)
-  - D7: 狀態管理與資料完整性 (State Management & Data Integrity)
-  - D8: 可觀測性盲點 (Observability Blind Spots)
-  - D9: 可維護性與技術債 (Maintainability & Technical Debt)
-  - D10: 隱式假設與環境依賴 (Implicit Assumptions & Environment Dependencies)
-  - D11: 向後相容性與遷移風險 (Backward Compatibility & Migration Risk)
-- **Reference**: Use `references/stress-test-template.md` — Section 4 for output format.
-- **GATE 4**: Does every dimension have at least one finding OR an explicit "no issues found — reasoning: [evidence]" statement? Does every CRITICAL/HIGH finding have a 5-Why analysis? → FAIL if any dimension is empty without justification.
+- **Reference**: Read `references/probing-questions.md` — filter questions by **both** Change Scale (`S/M/L`) and Deployment Profile (`Profile A/B`).
+  - Scale `[S]` → 🔴 CRITICAL questions only (~30)
+  - Scale `[M]` → 🔴 CRITICAL + `[M]` questions (~65)
+  - Scale `[L]` → ALL scale questions (~110), excluding questions marked `N/A` by Deployment Profile.
+- **Procedure**:
+  1. Evaluate all 11 dimensions (`D1`–`D11`), explicitly including **frontend async callback / `unmount` request cancellation / stale React Hook closure** probes whenever frontend hooks or portability/sync flows are in scope.
+  2. Dimensions with zero findings or N/A by profile go into the single **`Clean / N/A Dimensions Summary`** table with concise evidence/rationale.
+  3. Only dimensions with actual In-Scope findings get expanded Finding tables (with `Evidence`: `[CODE-VERIFIED]` or `[PLAN-INFERRED]`) and `references/severity-matrix.md` RPN scoring.
+  4. For CRITICAL/HIGH findings with **systemic root causes**, write a 3-layer 5-Why analysis (for single-line omissions, mark `Direct omission — no padded 5-Why`).
+  5. Any Non-Goal or out-of-topology suggestion goes into **`Out-of-Scope / Follow-up Backlog`** (0 Health Score deduction).
+- **GATE 4**: Is every dimension accounted for (either in `Clean / N/A Summary` or expanded findings)? Does every systemic CRITICAL/HIGH finding have 5-Why? → FAIL if any dimension is silently skipped.
 
 ---
 
 ### Phase 5: CASCADING FAILURE ANALYSIS
-- **Action**: For each CRITICAL and HIGH finding from Phase 4:
-  1. Simulate the failure scenario: "What breaks first?"
-  2. Trace the cascade: "What breaks next?" → "What breaks after that?"
-  3. Determine the blast radius (number of modules affected)
-  4. Assess recovery difficulty (Easy / Medium / Hard / Impossible)
-  5. Generate Mermaid cascade diagram for the top 3 most severe cascades
-- **Cross-reference with Dependency Graph**: Use the Phase 3 dependency graph to trace cascade paths.
-- **Output**: Populate Section 5 (Cascading Failure Analysis) in the stress test report.
-- **GATE 5**: Is every CRITICAL finding analyzed for cascading effects? → WARNING if any CRITICAL finding lacks cascade analysis.
+- **Action**:
+  - **If `Profile A Lean Mode`**: Represent only Top-2 In-Scope CRITICAL cascades as concise single-line chains (`Trigger → Effect → Impact`) — **do NOT emit Mermaid cascade diagrams**.
+  - **If `Profile B` (or genuine multi-hop systemic cascade)**: For each In-Scope CRITICAL and HIGH finding from Phase 4, trace `Trigger → Immediate Effect → 2nd-Order Effect → Worst-Case Cascade`, blast radius, recovery difficulty, plus a Mermaid diagram for the top 3 cascades (Section 5).
+- **GATE 5**: Is every In-Scope CRITICAL finding analyzed for cascading effects? → WARNING if missing.
 
 ---
 
 ### Phase 6: ADVERSARIAL REVIEW
-- **Action**: Switch perspective to each of the 5 adversarial roles (see role table above).
-- **For each role**, generate at least ONE specific, actionable scenario:
-  - 🗡️ **Security Adversary**: At least one attack vector with steps, preconditions, and expected impact
-  - 💥 **Chaos Engineer**: At least one fault injection scenario with expected vs. likely behavior
-  - 🤔 **Domain Skeptic**: At least one challenged assumption with evidence for and against
-  - 🔧 **Maintainability Critic**: At least one maintainability concern with 6-month projection
-  - 🏗️ **QA Architect**: Already covered by Phase 4 test matrix
-- **Output**: Populate Section 6 (Adversarial Attack Scenarios) in the stress test report.
+- **Action**:
+  - **If `Profile A Lean Mode`**: Consolidate all 4 adversarial roles (`Security Adversary`, `Chaos Engineer`, `Domain Skeptic`, `Maintainability Critic`; `QA Architect` covered by Test Matrix) into a **single 4-row compact table** (≤ 2 sentences per row, naming exact file + concrete trigger).
+  - **Otherwise**: Document at least ONE specific, actionable scenario for each adversarial role (`Security Adversary`, `Chaos Engineer`, `Domain Skeptic`, `Maintainability Critic`; `QA Architect` covered by Test Matrix) in Section 6.
 - **GATE 6**: Does every adversarial role have at least one documented scenario? → FAIL if any role is missing.
 
 ---
 
-### Phase 7: BENCHMARK ENGINEERING
-- **Action**: Based on all findings and the plan's design:
-  1. Define Service Level Objectives (SLOs) with specific numeric targets
-  2. Design benchmark scenarios: Cold Start, Baseline, Peak, Soak, Chaos, Data Scale
-  3. Specify warm-up curve expectations
-  4. Define memory leak detection protocol
-  5. Map resource contention between modules
-  6. Project degradation curves under increasing load
-  7. Provide capacity planning projections (3/6/12 month)
-  8. Specify the full benchmark harness (environment, data, execution steps, success criteria)
-- **Reference**: Use `references/benchmark-template.md` for output format.
+### Phase 7: PROFILE-ADAPTIVE BENCHMARK ENGINEERING
+- **Reference**: Read `references/benchmark-template.md`.
+- **Action**: Select template mode based on Phase 3 Deployment Profile:
+  - **If `Profile A (Local / Single-Node App)` → Use `Mode 1 (Compact Micro-Benchmark)`**:
+    - Define only change-relevant SLOs (e.g., async event-loop lag, SQLite lock wait, dedup suppression ratio, endpoint latency).
+    - Specify concrete `pytest`/`vitest` micro-benchmark, lock-contention, and fault-injection cases with executable pass/fail criteria.
+    - Map local resource contention (SQLite writer lock, file lock, event loop, external API rate limit) and local execution protocol.
+    - **STRICT BAN**: Do NOT fabricate 4-hour soak tests, ASCII warm-up curves, 3/6/12-month traffic growth projections, or cloud `$/month` scaling tables.
+  - **If `Profile B (Multi-Tenant / Distributed Service)` → Use `Mode 2 (Full Harness)`**:
+    - Cover SLOs, Scenarios A–F, Warm-up, Memory Leak Detection, Resource Contention, Degradation, and Capacity Planning.
+    - If the plan lacks historical traffic data, mark capacity projections as `TBD — baseline required` instead of inventing synthetic growth rates.
 - **Output**: Create `openspec\changes\<name>\benchmark-harness.md`
-- **Contextual Adaptation**: If the change is purely cosmetic, configuration-only, or documentation-only, this phase may produce a minimal benchmark with a justification for why full benchmarking is unnecessary. Do NOT skip the phase entirely.
-- **GATE 7**: Does the benchmark harness have measurable success criteria for every scenario? → FAIL if any scenario lacks pass/fail criteria.
+- **GATE 7**: Does the benchmark specification match the Deployment Profile and include measurable pass/fail criteria for every scenario? → FAIL if criteria missing or fabricated.
 
 ---
 
-### Phase 8: DELIVER & SCORE
+### Phase 8: DELIVER, VERDICT & STAGE-2 HANDOFF
 - **Action**:
-  1. Consolidate all findings into the Risk Register (Section 8 of stress test report), sorted by RPN descending
-  2. Generate the Mitigation Action Plan (Section 9), grouped by severity
-  3. Populate the Comprehensive Test Matrix (Section 7)
-  4. Calculate the Plan Health Score:
+  1. Populate the merged **Consolidated Risk Register & Mitigation Action Plan** (Section 8.1, In-Scope findings sorted by RPN descending) and **Out-of-Scope Backlog** (Section 8.2, 0 deduction).
+  2. Populate the **Comprehensive Test Matrix** (Section 7).
+  3. Calculate the non-saturating **Plan Health Score** (In-Scope findings only):
      ```
-     Health Score = 100 - (CRITICAL × 15) - (HIGH × 8) - (MEDIUM × 3) - (LOW × 1)
-     Floor: 0
+     W = (CRITICAL × 15) + (HIGH × 8) + (MEDIUM × 3) + (LOW × 1)
+     Health Score = 100 if W == 0 else max(1, round(100 × e^(-W / 80)))
      ```
-  5. Write output files:
+  4. Determine the decoupled **Release Verdict** (`GO` / `FIX-SPEC-FIRST` / `REDESIGN`).
+  5. Populate **`STRESS_HANDOFF_ITEMS`** in Section 1 for Stage 2 (`ACCEPTED` / `REJECTED`).
+  6. Write output files (preserving exact H1 headers for `bundle_stress_test.py` compatibility):
      - `openspec\changes\<name>\stress-test-report.md`
      - `openspec\changes\<name>\benchmark-harness.md`
-  6. Display summary to user:
-     - Health Score and Grade
-     - Finding count by classification
-     - Top 3 critical findings (one sentence each)
-     - Recommended next action (proceed / fix-then-proceed / redesign)
-- **GATE 8**: Are both files written successfully? Does the health score calculation match the findings count? → FAIL if file write fails or score is inconsistent.
+  7. Display concise summary to user: Release Verdict, Health Score (`W`), In-Scope finding counts, top 3 findings with evidence tags, and recommended next action (noting that when Stage 2 runs immediately after `/plan-stress-test`, Stage 2 should consume `STRESS_HANDOFF_ITEMS` directly rather than repeating full baseline code scans).
+- **GATE 8**: Are both files written successfully? Do the In-Scope counts, `W`, Health Score, and Release Verdict match? → FAIL if inconsistent.
 
 ---
 
 ## Error Handling
 
-- If a file write fails → retry once, then report the error with the exact path and error message.
-- If artifacts are internally inconsistent → flag the contradiction as a finding (D2), score it, and continue.
-- If a dimension has zero applicable questions (e.g., D4 for a docs-only change) → explicitly state "N/A — Rationale: [reason]" and continue. Do NOT leave the dimension empty.
-- If the change directory has additional artifacts beyond proposal/design/tasks (e.g., existing stress-test-report.md from a previous run) → read them for context but do NOT modify them. Create new versions with a timestamp or overwrite only if explicitly confirmed by user.
+- If a file write fails → retry once, then report exact path and error.
+- If artifacts conflict → flag under `D2`, score RPN, and continue.
+- If an existing `stress-test-report.md` is present → read for context, do NOT overwrite unless user confirms (use timestamped filename if needed).
 
 ---
 
@@ -188,9 +148,8 @@ You are simultaneously inhabiting **5 adversarial roles**. For every plan artifa
 
 | Anti-Pattern | Why It's Bad | Instead Do |
 |-------------|-------------|------------|
-| Scoring everything as 3/3/3 | Avoids making judgments, produces useless risk register | Justify every score with evidence from the plan |
-| Saying "this should be tested" without specifying what | Not actionable | Specify the exact test case, inputs, and expected outcome |
-| Copy-pasting the question as the finding | No analysis performed | Answer the question, then synthesize a finding with evidence |
-| Skipping dimensions for "simple" changes | Misses cross-cutting concerns | Mark questions N/A with justification, but evaluate every dimension |
-| Generating only MEDIUM and LOW findings | Avoids confrontation, misses real risks | If the plan has no CRITICAL issues, say so explicitly with evidence — but verify hard |
-| Writing vague mitigations like "improve error handling" | Not actionable | Specify which function, what error type, what the handler should do |
+| Guessing code bugs without reading workspace source | Causes hallucinated or missed defects | Read referenced source/tests first; tag `[CODE-VERIFIED]` vs `[PLAN-INFERRED]` |
+| Penalizing Non-Goals or cloud-only items on a local app | Causes scope creep and artificial score collapse | Put them in `Out-of-Scope Backlog` with 0 score deduction |
+| Repeating the same finding across 5–7 sections | Wastes tokens and hides real blockers in bloat | Use single-source Risk & Mitigation table + `STRESS_HANDOFF_ITEMS` |
+| Inventing 4hr soak & 12-month traffic tables for a local desktop app | Produces useless fictional numbers | Use `Mode 1` micro-benchmark for `Profile A` |
+| Scoring everything 3/3/3 or writing vague mitigations | Produces useless risk register | Justify every I/L/D score and name exact file, function, and fix |

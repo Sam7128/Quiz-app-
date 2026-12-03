@@ -5,6 +5,9 @@
 
 import type { QuizMode } from '../types';
 
+/** 雲端寫入結果契約 */
+export type WriteResult = 'saved' | 'degraded' | 'failed';
+
 /** 技能等級 */
 export type SkillTier = 'basic' | 'intermediate' | 'advanced' | 'ultimate' | 'epic' | 'legendary';
 
@@ -346,6 +349,8 @@ export interface UseBattleSystemReturn {
   triggerAnswer: (isCorrect: boolean, answerEventId?: string) => void;
   /** 開始戰鬥 */
   startBattle: () => void;
+  /** 恢復同場戰鬥（不重置血量） */
+  resumeBattle: () => void;
   /** 結束戰鬥 */
   endBattle: () => void;
   /** 開始新階段時重置戰鬥 */
@@ -368,6 +373,10 @@ export interface SavedQuizProgress {
   wrongQuestionIds: string[];
   savedAt: number;
   mode?: QuizMode;
+  sessionId?: string;
+  startedAt?: number;
+  accumulatedMs?: number;
+  userAnswerMap?: Record<string, string | string[]>;
 }
 
 type PracticeChunkStatus = 'pending' | 'in_progress' | 'completed';
@@ -412,6 +421,7 @@ export interface ChunkDraftState {
   currentQuestionIndex: number;
   score: number;
   wrongQuestionIds: string[];
+  userAnswerMap?: Record<string, string | string[]>;
   updatedAt: number;
 }
 // ==================== 用戶設定 ====================

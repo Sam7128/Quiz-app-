@@ -128,4 +128,50 @@ describe('AuthContext - SignOut & Data Isolation', () => {
     expect(localStorage.getItem(STORAGE_KEYS.MISTAKES)).toBeNull();
     expect(sessionStorage.getItem(STORAGE_KEYS.AI_CONFIG)).toBeNull();
   });
+
+  it('BM-08: 晚回的 getSession() 被 authSeqRef 丟棄，不覆寫較新的 onAuthStateChange 狀態', async () => {
+    let resolveSession!: (val: { data: { session: unknown } }) => void;
+    mocks.getSession.mockImplementationOnce(
+      () => new Promise((resolve) => {
+        resolveSession = resolve;
+      })
+    );
+
+    const { result } = renderHook(() => useAuth(), { wrapper });
+    const authCb = mocks.getAuthStateCallback();
+    expect(authCb).toBeDefined();
+
+    await act(async () => {
+      authCb?.('SIGNED_IN', { user: { id: 'user-b', email: 'b@test.com' } });
+    });
+    expect(result.current.user?.id).toBe('user-b');
+    expect(result.current.loading).toBe(false);
+
+    // Late getSession() resolves with stale user-a
+    await act(async () => {
+      resolveSession({ data: { session: { user: { id: 'user-a', email: 'a@test.com' } } } });
+      await Promise.resolve();
+    });
+
+    expect(result.current.user?.id).toBe('user-b');
+  });
+
+  it('BM-08: A→B 直接切換帳號時主動清除 A 的本地使用者資料，避免跨帳號污染', async () => {
+    renderHook(() => useAuth(), { wrapper });
+    const authCb = mocks.getAuthStateCallback();
+
+    await act(async () => {
+      authCb?.('SIGNED_IN', { user: { id: 'user-a', email: 'a@test.com' } });
+    });
+
+    localStorage.setItem(STORAGE_KEYS.MISTAKES, JSON.stringify({ 'q-a': 1 }));
+    localStorage.setItem(STORAGE_KEYS.DIRTY_SR, JSON.stringify(['dirty-sr-a']));
+
+    await act(async () => {
+      authCb?.('SIGNED_IN', { user: { id: 'user-b', email: 'b@test.com' } });
+    });
+
+    expect(localStorage.getItem(STORAGE_KEYS.MISTAKES)).toBeNull();
+    expect(localStorage.getItem(STORAGE_KEYS.DIRTY_SR)).toBeNull();
+  });
 });

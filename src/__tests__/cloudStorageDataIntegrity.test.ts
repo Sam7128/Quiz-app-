@@ -253,5 +253,25 @@ describe('Cloud Storage Data Integrity & Closed Loop Defense', () => {
       expect(upsertMock.mock.calls[0][0]).toHaveLength(1);
       expect(upsertMock.mock.calls[0][0][0].id).toBe(validQ1.id);
     });
+
+    it('saveQuestions([]) without forceDeleteAll throws before mutating localStorage or dirty banks; succeeds with forceDeleteAll', async () => {
+      const repo = new CloudStorageRepository();
+      localStorage.setItem('mindspark_bank_bank-del', JSON.stringify([validQ1]));
+
+      await expect(repo.saveQuestions('bank-del', [])).rejects.toThrow('Force flag required');
+      expect(JSON.parse(localStorage.getItem('mindspark_bank_bank-del') || '[]')).toHaveLength(1);
+      expect(localStorage.getItem('mindspark_dirty_banks')).toBeNull();
+
+      const eqDeleteMock = vi.fn().mockResolvedValue({ error: null });
+      const deleteMock = vi.fn().mockReturnValue({ eq: eqDeleteMock });
+      mocks.from.mockReturnValue({
+        upsert: vi.fn().mockResolvedValue({ error: null }),
+        delete: deleteMock,
+      });
+
+      await repo.saveQuestions('bank-del', [], { forceDeleteAll: true });
+      expect(JSON.parse(localStorage.getItem('mindspark_bank_bank-del') || '[]')).toEqual([]);
+      expect(deleteMock).toHaveBeenCalledTimes(1);
+    });
   });
 });

@@ -99,4 +99,80 @@ describe('runWithSyncLock (LocalStorage Fallback Double-Check Lock Pattern)', ()
     );
     warnSpy.mockRestore();
   });
+
+  // BM-02: 假時鐘持有鎖 35s，每 10s 心跳續期驗證 ${timestamp}:${ownerId}，雙 owner 競爭，finally 釋放
+  it('BM-02: renews fallback lock lease every 10s for 35s, blocks competing owner, and releases on finally', async () => {
+    vi.useFakeTimers();
+    try {
+      const lockKey = 'test_heartbeat_lock';
+      const baseTime = 1_700_000_000_000;
+      vi.setSystemTime(baseTime);
+
+      let releaseCallback!: () => void;
+      const holdPromise = runWithSyncLock(
+        () =>
+          new Promise<string>((resolve) => {
+            releaseCallback = () => resolve('held-done');
+          }),
+        'test_heartbeat_name',
+        lockKey
+      );
+
+      // Advance past initial 30-70ms double-check delay
+      await vi.advanceTimersByTimeAsync(100);
+      const initialVal = localStorage.getItem(lockKey);
+      expect(initialVal).toMatch(/^\d+:.+$/);
+      const ownerId = initialVal!.split(':')[1];
+
+      // Advance 35s in 10s/5s steps and verify heartbeat renewal
+      await vi.advanceTimersByTimeAsync(10_000);
+      const after10s = localStorage.getItem(lockKey);
+      expect(after10s).toMatch(new RegExp(`^\\d+:${ownerId}$`));
+      expect(parseInt(after10s!, 10)).toBeGreaterThan(parseInt(initialVal!, 10));
+
+      await vi.advanceTimersByTimeAsync(25_000);
+      const after35s = localStorage.getItem(lockKey);
+      expect(after35s).toMatch(new RegExp(`^\\d+:${ownerId}$`));
+      expect(parseInt(after35s!, 10)).toBeGreaterThanOrEqual(baseTime + 30_000);
+
+      // Second owner must still be rejected at 35s because lease was renewed
+      await expect(
+        runWithSyncLock(async () => 'competing', 'test_heartbeat_name', lockKey)
+      ).rejects.toThrow('Sync lock held');
+
+      // Release first owner
+      releaseCallback();
+      await expect(holdPromise).resolves.toBe('held-done');
+      expect(localStorage.getItem(lockKey)).toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  // BM-02: 凍結超過 30s 無續期可被新 owner 接管
+  it('BM-02: allows takeover when stale owner freezes without renewal past 30s', async () => {
+    vi.useFakeTimers();
+    try {
+      const lockKey = 'test_stale_owner_lock';
+      const baseTime = 1_700_000_000_000;
+      vi.setSystemTime(baseTime);
+      localStorage.setItem(lockKey, `${baseTime}:frozen_owner_1`);
+
+      await vi.advanceTimersByTimeAsync(31_000);
+      const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {});
+
+      const takeoverPromise = runWithSyncLock(
+        async () => 'taken-over',
+        'test_stale_owner_name',
+        lockKey
+      );
+      await vi.advanceTimersByTimeAsync(100);
+
+      await expect(takeoverPromise).resolves.toBe('taken-over');
+      expect(localStorage.getItem(lockKey)).toBeNull();
+      warnSpy.mockRestore();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });

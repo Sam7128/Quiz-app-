@@ -19,6 +19,9 @@ import { parseQuestions } from '../utils/typeGuards';
 interface BankManagerProps {
   currentQuestions: Question[];
   currentBankId: string | null;
+  // ponytail: Phase 2 補齊 BankManager 測試 props 後轉必填
+  loadedBankId?: string | null;
+  isQuestionsLoading?: boolean;
   onBankChange: (bankId: string) => void;
   onUpdateQuestions: (questions: Question[]) => void;
   onRefreshBanks: () => void;
@@ -182,6 +185,8 @@ const PDFImportSection: React.FC<{ onImport: (q: Question[]) => void }> = ({ onI
 const BankManagerComponent: React.FC<BankManagerProps> = ({
   currentQuestions,
   currentBankId,
+  loadedBankId,
+  isQuestionsLoading,
   onBankChange,
   onUpdateQuestions,
   onRefreshBanks,
@@ -273,11 +278,21 @@ const BankManagerComponent: React.FC<BankManagerProps> = ({
     explanation: question.explanation ?? '',
   });
 
+  const isBankContextMismatch = Boolean(
+    isQuestionsLoading
+    || (loadedBankId !== undefined && currentBankId !== loadedBankId)
+  );
+
   const refreshBanks = useCallback(async () => {
     setLoading(true);
-    const latestBanks = await repository.getBanks();
-    setBanks(latestBanks);
-    setLoading(false);
+    try {
+      const latestBanks = await repository.getBanks();
+      setBanks(latestBanks);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : '載入題庫失敗');
+    } finally {
+      setLoading(false);
+    }
   }, [repository]);
 
   useEffect(() => {
@@ -316,25 +331,38 @@ const BankManagerComponent: React.FC<BankManagerProps> = ({
     e.stopPropagation();
     if (await confirmDialog({ title: '確認刪除', message: '確定要刪除這個題庫嗎？此操作無法復原。' })) {
       setLoading(true);
-      await repository.deleteBank(id);
+      try {
+        await repository.deleteBank(id);
 
-      await refreshBanks();
-      onRefreshBanks();
+        await refreshBanks();
+        onRefreshBanks();
 
-      // If deleted active bank, switch to another or null
-      if (id === currentBankId) {
-        const latestBanks = await repository.getBanks();
-        if (latestBanks.length > 0) {
-          onBankChange(latestBanks[0].id);
-        } else {
-          onBankChange(''); // Clear selection
+        // If deleted active bank, switch to another or null
+        if (id === currentBankId) {
+          const latestBanks = await repository.getBanks();
+          if (latestBanks.length > 0) {
+            onBankChange(latestBanks[0].id);
+          } else {
+            onBankChange(''); // Clear selection
+          }
         }
+      } catch (err) {
+        const message = err instanceof Error ? err.message : '刪除題庫失敗';
+        setError(message);
+        toast.error(message);
+      } finally {
+        setLoading(false);
       }
-      setLoading(false);
     }
   };
 
   const processJson = async (jsonString: string) => {
+    if (!currentBankId || isBankContextMismatch) {
+      const message = isBankContextMismatch ? '題庫正在切換載入中，請稍後再試' : '請先選擇或建立一個題庫';
+      setError(message);
+      toast.error(message);
+      return;
+    }
     try {
       const sanitizedJson = jsonString.replace(/^\uFEFF+/, '');
       const parsed: unknown = JSON.parse(sanitizedJson);
@@ -409,6 +437,10 @@ const BankManagerComponent: React.FC<BankManagerProps> = ({
 
   const handleExport = () => {
     if (isExporting) return;
+    if (!currentBankId || isBankContextMismatch) {
+      toast.error('題庫正在切換載入中，請稍後再匯出');
+      return;
+    }
     setIsExporting(true);
 
     try {
@@ -493,6 +525,10 @@ const BankManagerComponent: React.FC<BankManagerProps> = ({
 
   const handleSaveQuestionEdit = async () => {
     if (!currentBankId || !editingQuestionId || !questionDraft) return;
+    if (isBankContextMismatch) {
+      toast.error('題庫正在切換載入中，請稍後再試');
+      return;
+    }
 
     const sanitizedQuestion = DOMPurify.sanitize(questionDraft.question.trim());
     const sanitizedHint = DOMPurify.sanitize(questionDraft.hint.trim());
@@ -557,7 +593,7 @@ const BankManagerComponent: React.FC<BankManagerProps> = ({
   };
 
   const handleDeleteQuestion = async (question: Question) => {
-    if (!currentBankId) return;
+    if (!currentBankId || isBankContextMismatch) return;
 
     const confirmed = await confirmDialog({
       title: '刪除題目',
@@ -571,7 +607,9 @@ const BankManagerComponent: React.FC<BankManagerProps> = ({
 
     setLoading(true);
     try {
-      await repository.saveQuestions(currentBankId, updatedQuestions);
+      await repository.saveQuestions(currentBankId, updatedQuestions, {
+        forceDeleteAll: updatedQuestions.length === 0
+      });
       await repository.deleteQuestionArtifacts(questionId);
       onUpdateQuestions(updatedQuestions);
       await refreshBanks();
@@ -755,7 +793,7 @@ const BankManagerComponent: React.FC<BankManagerProps> = ({
 
                 {activeTab === 'ai' && (
                   <PDFImportSection onImport={async (questions) => {
-                    if (currentBankId) {
+                    if (currentBankId && !isBankContextMismatch) {
                       try {
                         const mergedQuestions = await confirmImportSummary(questions);
                         if (!mergedQuestions) {

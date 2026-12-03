@@ -11,6 +11,7 @@ export const STORAGE_KEYS = {
   FOLDERS: 'mindspark_folders', // New key
   FOLDER_MAP: 'mindspark_bank_folder_map', // Independent map for cloud/local
   SPACED_REPETITION: 'mindspark_spaced_repetition',
+  DIRTY_SR: 'mindspark_dirty_sr',
   GAME_MODE: 'mindspark_game_mode',
   STUDY_SESSIONS: 'mindspark_study_sessions',
   STREAK: 'mindspark_streak',
@@ -173,7 +174,11 @@ const enforceGuestPracticeSessionLimits = (sessions: ChunkedPracticeSession[]): 
 };
 
 const persistPracticeSessions = (sessions: ChunkedPracticeSession[]): void => {
-  localStorage.setItem(STORAGE_KEYS.PRACTICE_SESSIONS, JSON.stringify(sessions));
+  try {
+    localStorage.setItem(STORAGE_KEYS.PRACTICE_SESSIONS, JSON.stringify(sessions));
+  } catch (e) {
+    console.warn('[Storage] Failed to persist practice sessions:', e);
+  }
 };
 
 export const getAllPracticeSessions = (): ChunkedPracticeSession[] => {
@@ -298,9 +303,7 @@ export const saveChunkDraft = (draft: ChunkDraftState): void => {
   try {
     const existing = getChunkDraft(draft.sessionId, draft.chunkIndex);
     if (existing && typeof existing.updatedAt === 'number' && typeof draft.updatedAt === 'number') {
-      const driftThreshold = 60 * 60 * 1000; // 1 小時
-      const isRewind = existing.updatedAt - draft.updatedAt > driftThreshold;
-      if (existing.updatedAt > draft.updatedAt && !isRewind) {
+      if (existing.updatedAt > draft.updatedAt) {
         console.warn(
           `[Storage] saveChunkDraft: Blocked overwrite. Existing is newer (${new Date(
             existing.updatedAt
@@ -398,8 +401,14 @@ const removeQuestionFromQuizSession = (questionId: string): void => {
 // --- Game Mode ---
 
 export const getGameMode = (): boolean => {
-  const data = localStorage.getItem(STORAGE_KEYS.GAME_MODE);
-  return data ? JSON.parse(data) : true; // Default to true (Game Mode ON)
+  try {
+    const data = localStorage.getItem(STORAGE_KEYS.GAME_MODE);
+    if (!data) return true;
+    const parsed: unknown = JSON.parse(data);
+    return typeof parsed === 'boolean' ? parsed : true;
+  } catch {
+    return true;
+  }
 };
 
 export const saveGameMode = (enabled: boolean) => {
@@ -763,6 +772,14 @@ export const getSpacedRepetition = (): Record<string, SpacedRepetitionItem> => {
   } catch (e) {
     console.error('Failed to get spaced repetition data', e);
     return {};
+  }
+};
+
+export const saveSpacedRepetitionMap = (map: Record<string, SpacedRepetitionItem>): void => {
+  try {
+    localStorage.setItem(STORAGE_KEYS.SPACED_REPETITION, JSON.stringify(map));
+  } catch (e) {
+    console.error('Failed to save spaced repetition map', e);
   }
 };
 

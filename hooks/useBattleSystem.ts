@@ -15,7 +15,7 @@ import {
 } from '../services/battle/battleEngine';
 import {
   BattlePersistence,
-  createBattlePersistence,
+  getSharedBattlePersistence,
 } from '../services/battle/battlePersistence';
 import { useBattlePresentation } from './useBattlePresentation';
 
@@ -72,7 +72,13 @@ const isKnownProgress = (
   && (!progress.isActive || progress.currentMonsterId !== null)
 );
 
-export function useBattleSystem(): UseBattleSystemReturn {
+export interface UseBattleSystemOptions {
+  quizSessionId?: string;
+}
+
+// ponytail: Phase 3 重造 Presenter 時強制傳入 quizSessionId 後移除可選預設
+export function useBattleSystem(options?: UseBattleSystemOptions): UseBattleSystemReturn {
+  const quizSessionId = options?.quizSessionId;
   const processedEventIdsRef = useRef<Set<string>>(new Set());
   const dependenciesRef = useRef<BattleEngineDependencies>({
     ...DEFAULT_BATTLE_ENGINE_DEPENDENCIES,
@@ -90,7 +96,7 @@ export function useBattleSystem(): UseBattleSystemReturn {
     } catch {
       storage = null;
     }
-    persistenceRef.current = createBattlePersistence(storage);
+    persistenceRef.current = getSharedBattlePersistence(storage);
   }
 
   const dependencies = dependenciesRef.current;
@@ -107,7 +113,8 @@ export function useBattleSystem(): UseBattleSystemReturn {
     let cancelled = false;
     void persistence.load().then(loaded => {
       if (cancelled) return;
-      const usable = loaded && isKnownProgress(loaded, dependencies.registry.monsters)
+      const matchesSession = !quizSessionId || loaded?.sessionId === quizSessionId;
+      const usable = loaded && matchesSession && isKnownProgress(loaded, dependencies.registry.monsters)
         ? loaded
         : null;
       progressRef.current = usable;
@@ -117,7 +124,7 @@ export function useBattleSystem(): UseBattleSystemReturn {
     return () => {
       cancelled = true;
     };
-  }, [dependencies, persistence]);
+  }, [dependencies, persistence, quizSessionId]);
 
   useEffect(() => {
     if (!isInitialized || !battleState.progress) return;
@@ -126,16 +133,36 @@ export function useBattleSystem(): UseBattleSystemReturn {
 
   const commitNewBattle = useCallback((): void => {
     processedEventIdsRef.current.clear();
-    const nextProgress = createInitialBattleProgress(dependencies.registry, dependencies);
+    const baseProgress = createInitialBattleProgress(dependencies.registry, dependencies);
+    const nextProgress: BattleProgressState = quizSessionId
+      ? { ...baseProgress, sessionId: quizSessionId }
+      : baseProgress;
     progressRef.current = nextProgress;
     setBattleState(toBattleState(nextProgress, dependencies));
-  }, [dependencies]);
+  }, [dependencies, quizSessionId]);
 
   const startBattle = useCallback((): void => {
     if (!isInitialized) return;
     cancelAll('manual');
     commitNewBattle();
   }, [cancelAll, commitNewBattle, isInitialized]);
+
+  const resumeBattle = useCallback((): void => {
+    if (!isInitialized) return;
+    const current = progressRef.current;
+    if (!current) {
+      commitNewBattle();
+      return;
+    }
+    if (quizSessionId && current.sessionId !== quizSessionId) {
+      commitNewBattle();
+      return;
+    }
+    if (current.isActive) return;
+    const nextProgress: BattleProgressState = { ...current, isActive: true };
+    progressRef.current = nextProgress;
+    setBattleState(toBattleState(nextProgress, dependencies));
+  }, [commitNewBattle, dependencies, isInitialized, quizSessionId]);
 
   const endBattle = useCallback((): void => {
     if (!isInitialized) return;
@@ -186,6 +213,7 @@ export function useBattleSystem(): UseBattleSystemReturn {
     isInitialized,
     triggerAnswer,
     startBattle,
+    resumeBattle,
     endBattle,
     resetForNewChunk,
     activePresentationEvent,

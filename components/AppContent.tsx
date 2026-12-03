@@ -37,13 +37,15 @@ interface AppContentProps {
         folders: Folder[];
         editingBankId: string | null;
         selectedQuizBankIds: string[];
-        quizPoolQuestions: Question[];
         editingQuestions: Question[];
+        editingQuestionsBankId?: string | null;
+        isEditingQuestionsLoading?: boolean;
         mistakeLog: MistakeLog;
     };
     actions: {
         dispatch: React.Dispatch<AppAction>;
         signOut: () => void;
+        onExitGuestMode?: () => void;
         handleViewChange: (view: AppView) => void;
         handleToggleGameMode: () => void;
         handleSystemNuke: () => Promise<void>;
@@ -62,6 +64,7 @@ interface AppContentProps {
     };
     quizEngine: {
         quizState: QuizState;
+        quizSessionId: string;
         chunkMeta?: ChunkMeta;
         sessionStartTime: number | null;
         sessionBankIds: string[];
@@ -161,7 +164,11 @@ export const AppContent: React.FC<AppContentProps> = ({
                             wrongQuestions={quizEngine.quizState.activeQuestions.filter((q) => quizEngine.quizState.wrongQuestionIds.includes(String(q.id)))}
                             userAnswerMap={quizEngine.quizState.userAnswerMap}
                             onRetry={async () => {
-                                await quizEngine.settleCurrentSession('retry');
+                                const settled = await quizEngine.settleCurrentSession('retry');
+                                if (!settled) {
+                                    toast.warning('學習統計儲存失敗，請稍後重試');
+                                    return;
+                                }
                                 void quizEngine.startQuiz(
                                     quizEngine.quizState.wrongQuestionIds.length,
                                     'retry_session',
@@ -170,7 +177,11 @@ export const AppContent: React.FC<AppContentProps> = ({
                                 );
                             }}
                             onRestart={async () => {
-                                await quizEngine.settleCurrentSession('restart');
+                                const settled = await quizEngine.settleCurrentSession('restart');
+                                if (!settled) {
+                                    toast.warning('學習統計儲存失敗，請稍後重試');
+                                    return;
+                                }
                                 void quizEngine.startQuiz(
                                     quizEngine.quizState.totalQuestions,
                                     'random',
@@ -191,6 +202,7 @@ export const AppContent: React.FC<AppContentProps> = ({
                     <ErrorBoundary fallbackTitle="測驗元件發生錯誤">
                         <QuizCard
                             question={quizEngine.quizState.activeQuestions[quizEngine.quizState.currentQuestionIndex]}
+                            quizSessionId={quizEngine.quizSessionId}
                             currentIndex={quizEngine.quizState.currentQuestionIndex}
                             totalQuestions={quizEngine.quizState.totalQuestions}
                             onAnswer={quizEngine.handleAnswer}
@@ -242,6 +254,8 @@ export const AppContent: React.FC<AppContentProps> = ({
                 return <ErrorBoundary fallbackTitle="題庫管理發生錯誤"><BankManager
                     currentQuestions={state.editingQuestions}
                     currentBankId={state.editingBankId}
+                    loadedBankId={state.editingQuestionsBankId}
+                    isQuestionsLoading={state.isEditingQuestionsLoading}
                     onBankChange={actions.handleEditingBankChange}
                     onUpdateQuestions={async () => await actions.refreshBanksData()}
                     onRefreshBanks={actions.refreshBanksData}
@@ -323,7 +337,13 @@ export const AppContent: React.FC<AppContentProps> = ({
                 onNavigate={handleHeaderNavigate}
                 onOpenSettings={() => actions.dispatch({ type: 'set_settings_open', isSettingsOpen: true })}
                 onSignOut={actions.signOut}
-                onLoginRedirect={() => actions.dispatch({ type: 'set_guest_mode', guestMode: false })}
+                onLoginRedirect={() => {
+                    if (actions.onExitGuestMode) {
+                        actions.onExitGuestMode();
+                    } else {
+                        actions.dispatch({ type: 'set_guest_mode', guestMode: false });
+                    }
+                }}
             />
             <main className={`flex-1 max-w-7xl w-full mx-auto ${view === 'quiz' ? 'p-3 md:p-6 pt-16 md:pt-16 pb-12' : 'p-4 md:p-8 pt-24 md:pt-28 pb-24 md:pb-12'} relative z-10 ${view === 'quiz' && gameMode ? 'backdrop-blur-sm bg-black/30 md:rounded-b-2xl' : ''}`}>
                 <AnimatePresence mode="wait">

@@ -27,6 +27,21 @@ Analyze the plan artifacts and classify the change into one of three scales:
 
 ---
 
+## Deployment Profile & Scope Filtering Rules (v2.1)
+
+Classify the project's **Deployment Profile** alongside Change Scale:
+
+| Profile | Criteria | Benchmark Mode | Questions Auto-Marked `N/A — Local Single-Node Profile` |
+|---------|----------|----------------|--------------------------------------------------------|
+| **Profile A: Local / Single-Node App** | Single-machine desktop/web simulator, local FastAPI + SQLite, CLI tool, single process / single user | `Mode 1` (Compact Micro-Benchmark) | **D4-7** (network partition/CAP), **D4-9** (multi-instance distributed locks), **D6-7** (TLS cipher suites), **D8-3** (distributed trace ID), **D10-3** (cluster/Serverless topology), **D10-7** (multi-node clock skew), **D10-9** (NFS/EBS), **D11-4** (rolling multi-version coexistence) |
+| **Profile B: Multi-Tenant / Distributed Service** | Multi-instance web service, microservices, shared cloud DB, external multi-user traffic | `Mode 2` (Full Harness) | None (evaluate all scale-applicable questions) |
+
+> After classification, state: `🏗️ Deployment Profile: [Profile A: Local/Single-Node | Profile B: Multi-Tenant/Distributed] — Rationale: [one-line reason]`
+>
+> **Scope Firewall**: Any finding that violates `proposal.md` Non-Goals or assumes `Profile B` infrastructure on a `Profile A` project MUST be placed in `Out-of-Scope / Follow-up Backlog` with **0 Health Score deduction**.
+
+---
+
 ## D1: 需求完整性 (Requirement Completeness)
 
 1. 🔴 計畫中是否有任何「未定義行為」？即：當輸入或狀態超出預期範圍時，系統應如何反應？計畫是否明確定義了這些情境？

@@ -1,5 +1,86 @@
 # Development Log
 
+## 2026-12-03 [P0 Audit Remediation] `p0-data-sync-and-session-hardening` 三份紅隊審計報告真實缺陷修復
+### 🔧 修復 14 項經核實缺陷與 3 項偽綠燈測試
+- **跨帳號／並發同步與熔斷修復 (`services/cloudStorage.ts`, `services/cloudRepo.ts`, `services/analytics.ts`)**：
+  - `AppSessionContainer.tsx` 登入同步 `useEffect` 改依賴 `[userId]` 並透過 `chunkedPracticeRef` / `toastRef` 解除對不穩定物件的依賴，修正首次 re-render 自我取消 SM-2 hydrate 與同步 Toast。
+  - `saveCloudPracticeSession`、`syncLocalPracticeSessions`、`saveCloudSpacedRepetition`、`retryDirtySpacedRepetition` 加入 `expectedUserId` 與 `isCancelled` 柵欄，並修復 `syncLocalPracticeSessions` fetch error 路徑登出／換帳回寫洩漏，以及 `shouldUploadToCloud` 補上 `mergedSession.status !== cloudSession.status` 單調終態上傳。
+  - `CloudStorageRepository.getPracticeSessions` 改讀 `getAllPracticeSessions()` 啟用 dirty 終態剔除分支，消除離線放棄／完賽復活與不可達死碼。
+  - `checkIsTableMissingError` 補上 `42P01` 與 `does not exist`（移除錯植 `study_sessions` hint），`services/analytics.ts` 的 `isMissingAtomicRpcError` 收斂為 `PGRST202` / `42883` 或明確缺函式訊息。
+  - `retryCleanupDirtyBanks` 與 SM-2 dirty 清除加入同鍵 ABA 本地版本／進度比對；`getCloudPracticeSessions` 將 `getUser()` 納入 `try/catch`；`saveQuestions` 空陣列未帶 `forceDeleteAll` 時於寫入本地快取與 `addDirtyBank` 前先行拋錯，`BankManager.handleDeleteQuestion` 顯式傳入 `{ forceDeleteAll: updatedQuestions.length === 0 }`。
+- **測驗狀態機、結算與生命週期修復 (`hooks/useQuizEngine.ts`, `hooks/useChunkedPractice.ts`, `components/AppContent.tsx`)**：
+  - `useQuizEngine.startQuiz` 在 `chunked` 模式統一使用 `${chunkMeta.sessionId}:${chunkMeta.chunkIndex}`，修復重整洗白 Battle V2 進度與跨 Chunk 續練碰撞結算冪等鍵。
+  - 抽出 `toBoundedInt` 夾限 `restoreSession`（防 `NaN`）與 `startQuiz` chunked `score`／`wrongQuestionIds`；`settleCurrentSession` 僅在 `answeredCount > 0` 時呼叫 `updateStreak()`；`handleExitQuiz` 加入 `inFlightExitRef` 防雙擊 `Esc` 重複寫入 `RecentMistakeSession`；`AppContent` `QuizResult` `onRetry`/`onRestart` 於 `!settled` 時阻擋轉場。
+  - `useChunkedPractice.loadActiveSessions` 補上 `catch` 與 `isMountedRef` 卸載守衛。
+- **誠實記錄現行架構限制（超出本輪 OpenSpec 範圍）**：
+  - `runWithSyncLock` 的 `localStorage` fallback 鎖無後端 fencing token（需 server-side lock/ETag）。
+  - 結算冪等目前僅為單一 SPA 記憶體內 `Set` 加上日聚合 RPC，尚無跨 reload DB outbox 與 `quiz_session_id` 資料表欄位。
+  - 登入後未阻塞使用者立即答題等待 SM-2 hydrate 完成。
+
+## 2026-12-03 [P0 Data Sync & Session Hardening] `p0-data-sync-and-session-hardening` Group 0～4 實作與驗證
+### 🛡️ 完成資料同步、結算匯流排、Battle V2 序列化與 App Shell 並發守衛
+- **變更目錄**：`openspec/changes/p0-data-sync-and-session-hardening/`
+- **實作範圍**：
+  - **Group 2（Domain Hooks、結算匯流排與狀態機）**：
+    - `services/achievements.ts`、`hooks/useAchievementTracker.ts`：失敗顯式拋錯不吞錯。
+    - `hooks/useQuizEngine.ts`：統一 `quizSessionId`、兩階段冪等結算（`statsSettledSessionIdsRef` / `achievementsSettledSessionIdsRef`）、單一 `inFlightSettlementRef` Promise 複用、非 `chunked` 完賽自動結算（失敗彈 `toast.warning` 並保留重試）與故障隔離呼叫 `repository.updateStreak()`；`restoreSession` clamp `currentIndex`/`score` 並還原 `accumulatedMs`/`userAnswerMap`；`requestTicketRef` 防連點；`isExitingRef` 封鎖退出重入。
+    - `components/QuizCard.tsx`：`isAdvancingRef` 鎖定 `handleNext`、退出清除所有 timer、`!question` 安全防呆、`quizSessionId` 綁定與同局關開 `gameMode` 呼叫 `resumeBattle()`。
+    - `services/battle/battlePersistence.ts` & `hooks/useBattleSystem.ts`：提供 `getSharedBattlePersistence(storage)` 共用單例與 `generation` guard 序列化 `clearV2(): Promise<void>`，阻斷飛行中 HMAC 簽章覆寫；新增 `resumeBattle()` 保留同局 HP。
+  - **Group 3（App Shell、Loader 與並發守衛）**：
+    - `hooks/useAppDataLoader.ts`、`components/AppSessionContainer.tsx`、`components/AppContent.tsx`、`components/BankManager.tsx`：移除無效 `quizPoolQuestions`，`loadEditingQuestions` 導入 `editingLoadVersionRef` + `editingQuestionsBankId`/`isEditingQuestionsLoading`，`BankManager` 阻擋切換期間跨庫寫入並補 `try/finally`。
+    - `hooks/useChunkedPractice.ts`、`hooks/useStudyStats.ts`、`hooks/useChallenges.ts`：補請求序號保護 `finally` `setLoading(false)`。
+    - `hooks/useBankManager.ts`：`refreshBanksData` 複用 `inFlightRefreshPromiseRef` + 待重刷旗標。
+    - `contexts/AuthContext.tsx` & `components/AppSessionContainer.tsx`：`authSeqRef`、`isMounted`、`lastUserIdRef` 守衛與帳號直切清理，同步取消與帳號一致檢查防幽靈 Toast。
+- **紅隊穿透與 `ponytail-review` 整改**：
+  - `hooks/useQuizEngine.ts` & `components/AppSessionContainer.tsx`：補通 `ChunkDraftState.userAnswerMap` 保存／恢復與 `syncedUserIdRef`（取代布林旗標防直切漏同步）。
+  - `services/cloudStorage.ts`：於 `syncLocalPracticeSessions` 回寫 `localStorage` 前及 `retryDirtySpacedRepetition` 清除 `DIRTY_SR` 前二次核驗 `supabase.auth.getUser()` 一致性，阻斷登出／A→B 切換跨帳號寫回；抽出 `toCleanPracticeSession` / `toDirtyPracticeSession` 消除重複構造。
+  - `services/analytics.ts`：抽出 `normalizeStudySessionMetrics` 共用邊界夾限邏輯。
+  - `components/BankManager.tsx`：`handleSaveQuestionEdit` 入口補 `isBankContextMismatch` 守衛並移除函式內重複檢查。
+  - 衝突對齊：`src/__tests__/remediateBypass.challenger.test.ts:958-960` 對齊 D5 Fail-Fast 契約（`recordLocalStudySession` 遇 `QuotaExceededError` 顯式拋錯）並同步記錄於 `design.md` §2.2。
+  - 補充邊界穿透測試：`src/__tests__/battleQuizIntegration.test.tsx`、10 並發 `write` + `clearV2`、5 並發結算失敗重試、`handleExitQuiz` 防 `nextQuestion` 重入、A→B 直切防回寫與幽靈 Toast、`BankManager` 載入中阻擋匯出與刪題。
+- **品質與測試狀態**：
+  - `npx -y knip --reporter compact`：0 未使用匯出/檔案。
+  - `npx tsc --noEmit`：0 型別錯誤。
+  - `openspec validate p0-data-sync-and-session-hardening --strict`：通過。
+  - `npm run build`：建置成功。
+  - `npm test -- --run`：75 檔（562 項測試）全量通過。
+  - **待辦提醒**：`BM-03` SQL migration (`docs/migrations/supabase_study_sessions_unique_atomic_rpc.sql`) 尚未於真實 PostgreSQL 實跑驗證，部署前須以 staging／隔離 DB 執行。
+
+## 2026-12-02 [Plan Stress Test] p0-data-sync-and-session-hardening
+### 🧪 Code-grounded 審查與 Profile A benchmark
+- **產物**：於 `openspec/changes/p0-data-sync-and-session-hardening/` 新增時間戳 stress report 與 benchmark；既有同名檔案保留。
+- **結論**：`FIX-SPEC-FIRST`，Health Score 35/100（W=84；2 Critical、4 High、7 Medium、1 Low）。
+- **重點**：study-session spec 的 `duration_seconds` 與現存 `session_duration` 不一致；Battle V2 queue、fallback lock heartbeat、chunk draft restore 及 DB rollback 須補規格。
+- **限制**：未連線正式 Supabase、未讀寫使用者 localStorage、未執行測試；GATE 7 等待 disposable PostgreSQL migration/RPC harness（repo 無 Supabase CLI/psql/SQL fixture）。
+
+## 2026-12-02 [Forensic Audit Reconciliation] 審計計劃交叉核實與基準文件修訂
+### 📋 整合兩份審核報告並以現行實碼二次覆核，正式定稿後續實施基準
+- **基準文件**：`docs/audits/2026-12-02-full-forensic-audit-and-battle-upgrade-plan.md`
+- **核實來源**：`docs/audits/2026-12-02-full-forensic-audit-verification.md`、`docs/audits/2026-12-02-forensic-audit-fact-check.md` 與現行工作樹實碼二次比對
+- **修訂重點**：
+  1. **採納經實碼證實之修正**：補註 Supabase schema/RLS 邊界聲明；修正 `P0-01` 浮點觸發條件（僅乘積非整數時報 `22P02`）；補齊 `P0-03` 挑戰表分數 `default 0` 與 `IS NOT NULL` 完賽誤判、釐清 `Social` 傳真 ID；修正 `P0-08` `retryCleanupDirtyBanks` 實為「靜默放棄重試」而非刪雲端；限縮 `P1-01`（`loadQuizPool` 已有票據）、區分 `P1-09` 雙問題、分層界定 `P1-10`、精確區分 `P1-11`（`L151` 有播種、`L167-188` 未播種）；修正 `VFX-07` 與 `VFX-09`（`1520ms` 來自 phase 總和）。
+  2. **併入額外發現之真實缺陷**：`P0-04` 結算冪等鍵、`P1-02` `restoreSession` 成績 `>100%` 與 `sessionStartTime` 重設漏計時長、`P1-03` `syncLocalPracticeSessions().then` 缺 `.catch`、`P3-04` 誤入無關 ZenTrade OpenSpec 目錄，以及地雷 E（`saveCloudPracticeSession` 單純改 `throw` 風險）。
+  3. **糾正前次審核誤判**：以 `battleEngine.ts` + `useBattlePresentation.ts` 算式保留 `P1-07` 的 `2080ms～2880ms` 風險；保留 `P0-05` 為 P0 並新增 **Phase 0** 提前止血；保留 `P3-02` 的 21 個未實作成就並補白名單說明。
+- **範圍**：僅修訂基準計劃文件與開發日誌，未改動任何應用程式碼、SQL 或測試檔。
+
+## 2026-12-02 [Forensic Audit Fact-Check] 法醫審計逐項真偽查核與改善建議
+### 🔬 以現行 source 重建證據鏈，修正 7 處誤判並補上 5 項新缺陷
+- **報告**：`docs/audits/2026-12-02-forensic-audit-fact-check.md`
+- **成果**：
+  1. 8 項 P0 中 7 項可由程式碼直接證實；P0-03 的「前端斷鏈 + RPC 缺陷」成立，但「RLS 讀不到題」僅為 repo SQL 推論，需 Supabase staging 驗證。
+  2. 修正原報告 7 處事實錯誤／過度推論：P0-03 假 UUID 入口（Social 傳真 id）、P0-08 並非全量刪除而是靜默放棄重試、P1-07 時長統計（擊殺＋換怪約 1480ms 而非 2080–2880ms）、P1-09 誤把 `runWithSyncLock` 當 analytics 根因、P1-11 chunk reset 測試其實有播種、VFX-09 的 1520ms 是 phase 總和。
+  3. 新增 5 項原報告未發現的缺陷：恢復測驗後成績可能 >100%、`settleCurrentSession` 重入回 `false` 造成假失敗警告、`restoreSession` 重設 `sessionStartTime` 導致時長漏計、repo 混入無關的 ZenTrade OpenSpec 變更、`syncLocalPracticeSessions().then` 缺 `.catch` 的契約脆弱點。
+  4. 依 ROI 產出 Batch 0～5 修復順序：批次 0（訪客登入接線、interval 取整、gameMode 防護）可在半天內完成且風險最低。
+- **驗證**：`npx tsc --noEmit` 0 錯誤；`npm test -- --run` 72 檔／522 項通過（12.48s）。
+- **限制**：未連線正式 Supabase、未重新量測 WebM／OGG 媒體時序、未在瀏覽器重現連按越界；未修改應用程式碼或 SQL。
+
+## 2026-12-02 [Forensic Audit Verification] 全專案審計報告逐項核實
+### 🔎 核對 P0/P1/P2/P3 與戰鬥 VFX 發現，標示證據、限制及改善順序
+- **報告**：`docs/audits/2026-12-02-full-forensic-audit-verification.md`
+- **成果**：對照目前 source、測試與 repo SQL；區分可由程式碼確認、部分成立、需要 Supabase／瀏覽器實測的發現；補充原報告的 scope 修正、嚴重度建議及安全修復順序。
+- **驗證**：`npm test -- --run` 72 檔／522 項通過；`npx tsc --noEmit` 通過。
+- **限制**：未連線正式 Supabase，未重新量測 WebM／OGG 實際媒體時序；未修改應用程式碼或 OpenSpec 實作任務。
+
 ## 2026-10-04 [Audit Closure V8Q3] "p1-data-integrity-and-runtime-hardening" (Surgical Defect Closure & E2E Evidence)
 ### 🩺 V8Q3 審計缺陷手術級閉環 — type×answer 交叉校驗、雲端邊界 Guard 防禦、Toast 計數對齊與 E2E 證據補齊
 - **執行依據**：`openspec/changes/p1-data-integrity-and-runtime-hardening/audit_reports/audit_final_V8Q3.md` (W-01, W-02, W-03, S-01, P-01 完整解決)

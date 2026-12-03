@@ -457,4 +457,309 @@ describe('Study Session Settlement & Idempotency', () => {
     );
     expect(onViewChangeMock).toHaveBeenLastCalledWith('manager');
   });
+
+  it('BM-04: 5 個並發 settleCurrentSession 複用同一個 Promise 並回傳最終真實結果且呼叫 updateStreak', async () => {
+    let resolveRecord!: () => void;
+    const { repo, recordStudySessionMock } = createMockRepo();
+    const updateStreakMock = vi.fn().mockResolvedValue(undefined);
+    repo.updateStreak = updateStreakMock;
+    recordStudySessionMock.mockImplementation(
+      () => new Promise<void>((resolve) => {
+        resolveRecord = resolve;
+      })
+    );
+
+    const { result } = renderHook(() =>
+      useQuizEngine({
+        banks: [{ id: 'bank-1', name: 'Bank 1', createdAt: 0, questionCount: 3 }],
+        selectedQuizBankIds: ['bank-1'],
+        repository: repo,
+        setMistakeLog: vi.fn(),
+        onViewChange: vi.fn(),
+        loading: false,
+        toast: { warning: vi.fn() },
+      })
+    );
+
+    await act(async () => {
+      await result.current.startQuiz(3, 'random');
+    });
+
+    act(() => {
+      result.current.handleAnswer(true, 'A');
+    });
+
+    let results: boolean[] = [];
+    await act(async () => {
+      const promises = Array.from({ length: 5 }, (_, idx) =>
+        result.current.settleCurrentSession(`concurrent_${idx}`)
+      );
+      resolveRecord();
+      results = await Promise.all(promises);
+    });
+
+    expect(results).toEqual([true, true, true, true, true]);
+    expect(recordStudySessionMock).toHaveBeenCalledTimes(1);
+    expect(updateStreakMock).toHaveBeenCalledTimes(1);
+  });
+
+  it('BM-04: 兩階段冪等性 — stats 成功但成就失敗後重試，不重複累加學習統計', async () => {
+    const { repo, recordStudySessionMock } = createMockRepo();
+    const trackQuizCompletionMock = vi
+      .fn()
+      .mockRejectedValueOnce(new Error('Achievement write failed'))
+      .mockResolvedValueOnce(undefined);
+
+    const { result } = renderHook(() =>
+      useQuizEngine({
+        banks: [{ id: 'bank-1', name: 'Bank 1', createdAt: 0, questionCount: 3 }],
+        selectedQuizBankIds: ['bank-1'],
+        repository: repo,
+        setMistakeLog: vi.fn(),
+        onViewChange: vi.fn(),
+        loading: false,
+        toast: { warning: vi.fn() },
+        trackQuizCompletion: trackQuizCompletionMock,
+      })
+    );
+
+    await act(async () => {
+      await result.current.startQuiz(3, 'random');
+    });
+
+    act(() => {
+      result.current.handleAnswer(true, 'A');
+    });
+
+    let firstResult = true;
+    await act(async () => {
+      firstResult = await result.current.settleCurrentSession('phase_test_1');
+    });
+    expect(firstResult).toBe(false);
+    expect(recordStudySessionMock).toHaveBeenCalledTimes(1);
+    expect(trackQuizCompletionMock).toHaveBeenCalledTimes(1);
+
+    let retryResult = false;
+    await act(async () => {
+      retryResult = await result.current.settleCurrentSession('phase_test_retry');
+    });
+    expect(retryResult).toBe(true);
+    expect(recordStudySessionMock).toHaveBeenCalledTimes(1);
+    expect(trackQuizCompletionMock).toHaveBeenCalledTimes(2);
+  });
+
+  it('BM-04: 非 chunked 完賽自動結算失敗時顯示 toast.warning 且可手動補結算', async () => {
+    const { repo, recordStudySessionMock } = createMockRepo();
+    recordStudySessionMock
+      .mockRejectedValueOnce(new Error('Network offline'))
+      .mockResolvedValueOnce(undefined);
+    const toastWarningMock = vi.fn();
+
+    const { result } = renderHook(() =>
+      useQuizEngine({
+        banks: [{ id: 'bank-1', name: 'Bank 1', createdAt: 0, questionCount: 3 }],
+        selectedQuizBankIds: ['bank-1'],
+        repository: repo,
+        setMistakeLog: vi.fn(),
+        onViewChange: vi.fn(),
+        loading: false,
+        toast: { warning: toastWarningMock },
+      })
+    );
+
+    await act(async () => {
+      await result.current.startQuiz(1, 'random');
+    });
+
+    await act(async () => {
+      result.current.handleAnswer(true, 'A');
+      result.current.nextQuestion();
+    });
+
+    expect(result.current.quizState.isFinished).toBe(true);
+    expect(toastWarningMock).toHaveBeenCalledTimes(1);
+    expect(recordStudySessionMock).toHaveBeenCalledTimes(1);
+
+    let manualResult = false;
+    await act(async () => {
+      manualResult = await result.current.settleCurrentSession('manual_retry');
+    });
+    expect(manualResult).toBe(true);
+    expect(recordStudySessionMock).toHaveBeenCalledTimes(2);
+  });
+
+  it('BM-04: 5 個並發 settleCurrentSession 失敗時皆回傳 false，且後續重試可恢復成功', async () => {
+    let rejectRecord!: (err: Error) => void;
+    const { repo, recordStudySessionMock } = createMockRepo();
+    recordStudySessionMock
+      .mockImplementationOnce(
+        () =>
+          new Promise<void>((_resolve, reject) => {
+            rejectRecord = reject;
+          })
+      )
+      .mockResolvedValueOnce(undefined);
+
+    const { result } = renderHook(() =>
+      useQuizEngine({
+        banks: [{ id: 'bank-1', name: 'Bank 1', createdAt: 0, questionCount: 3 }],
+        selectedQuizBankIds: ['bank-1'],
+        repository: repo,
+        setMistakeLog: vi.fn(),
+        onViewChange: vi.fn(),
+        loading: false,
+        toast: { warning: vi.fn() },
+      })
+    );
+
+    await act(async () => {
+      await result.current.startQuiz(3, 'random');
+    });
+
+    act(() => {
+      result.current.handleAnswer(true, 'A');
+    });
+
+    let results: boolean[] = [];
+    await act(async () => {
+      const promises = Array.from({ length: 5 }, (_, idx) =>
+        result.current.settleCurrentSession(`fail_concurrent_${idx}`)
+      );
+      rejectRecord(new Error('Supabase transient timeout'));
+      results = await Promise.all(promises);
+    });
+
+    expect(results).toEqual([false, false, false, false, false]);
+    expect(recordStudySessionMock).toHaveBeenCalledTimes(1);
+
+    let retryResult = false;
+    await act(async () => {
+      retryResult = await result.current.settleCurrentSession('retry_after_concurrent_failure');
+    });
+    expect(retryResult).toBe(true);
+    expect(recordStudySessionMock).toHaveBeenCalledTimes(2);
+  });
+
+  it('0 題作答即使停留超過 5 秒也不得呼叫 updateStreak', async () => {
+    vi.useFakeTimers();
+    try {
+      vi.setSystemTime(1_700_000_000_000);
+      const { repo } = createMockRepo();
+      const updateStreakSpy = vi.spyOn(repo, 'updateStreak');
+
+      const { result } = renderHook(() =>
+        useQuizEngine({
+          banks: [{ id: 'bank-1', name: 'Bank 1', createdAt: 0, questionCount: 3 }],
+          selectedQuizBankIds: ['bank-1'],
+          repository: repo,
+          setMistakeLog: vi.fn(),
+          onViewChange: vi.fn(),
+          loading: false,
+          toast: { warning: vi.fn() },
+        })
+      );
+
+      await act(async () => {
+        await result.current.startQuiz(3, 'random');
+      });
+
+      vi.setSystemTime(1_700_000_010_000);
+
+      await act(async () => {
+        const ok = await result.current.settleCurrentSession('zero_answered_exit');
+        expect(ok).toBe(true);
+      });
+      expect(updateStreakSpy).not.toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('restoreSession 遇 NaN 索引與 chunked 草稿越界 score／已刪題目皆安全夾限與過濾', async () => {
+    const { repo } = createMockRepo();
+    const { result } = renderHook(() =>
+      useQuizEngine({
+        banks: [{ id: 'bank-1', name: 'Bank 1', createdAt: 0, questionCount: 3 }],
+        selectedQuizBankIds: ['bank-1'],
+        repository: repo,
+        setMistakeLog: vi.fn(),
+        onViewChange: vi.fn(),
+        loading: false,
+        toast: { warning: vi.fn() },
+      })
+    );
+
+    await act(async () => {
+      await result.current.restoreSession({
+        bankIds: ['bank-1'],
+        questionIds: ['q-1', 'q-2'],
+        currentIndex: Number.NaN,
+        score: Number.NaN,
+        wrongQuestionIds: ['q-1', 'q-deleted'],
+        savedAt: Date.now(),
+        mode: 'random',
+      });
+    });
+
+    expect(result.current.quizState.currentQuestionIndex).toBe(0);
+    expect(result.current.quizState.score).toBe(0);
+    expect(result.current.quizState.wrongQuestionIds).toEqual(['q-1']);
+
+    await act(async () => {
+      await result.current.startQuiz(
+        1,
+        'chunked',
+        ['q-1'],
+        ['bank-1'],
+        { sessionId: 'chunk-bounds', chunkIndex: 0, totalChunks: 1 },
+        {
+          currentQuestionIndex: 5,
+          score: 9,
+          wrongQuestionIds: ['q-deleted', 'q-1'],
+        }
+      );
+    });
+
+    expect(result.current.quizState.currentQuestionIndex).toBe(0);
+    expect(result.current.quizState.score).toBe(1);
+    expect(result.current.quizState.wrongQuestionIds).toEqual(['q-1']);
+  });
+
+  it('handleExitQuiz 雙擊並發僅寫入一次 RecentMistakeSession', async () => {
+    let resolveRecord!: () => void;
+    const { repo, recordStudySessionMock } = createMockRepo();
+    recordStudySessionMock.mockImplementationOnce(
+      () => new Promise<void>((resolve) => { resolveRecord = resolve; })
+    );
+    const addRecentMistakeSpy = vi.spyOn(repo, 'addRecentMistakeSession');
+
+    const { result } = renderHook(() =>
+      useQuizEngine({
+        banks: [{ id: 'bank-1', name: 'Bank 1', createdAt: 0, questionCount: 3 }],
+        selectedQuizBankIds: ['bank-1'],
+        repository: repo,
+        setMistakeLog: vi.fn(),
+        onViewChange: vi.fn(),
+        loading: false,
+        toast: { warning: vi.fn() },
+      })
+    );
+
+    await act(async () => {
+      await result.current.startQuiz(3, 'random');
+    });
+
+    act(() => {
+      result.current.handleAnswer(false, 'B');
+    });
+
+    await act(async () => {
+      const p1 = result.current.handleExitQuiz();
+      const p2 = result.current.handleExitQuiz();
+      resolveRecord();
+      await Promise.all([p1, p2]);
+    });
+
+    expect(addRecentMistakeSpy).toHaveBeenCalledTimes(1);
+  });
 });

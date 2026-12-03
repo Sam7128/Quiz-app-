@@ -4,34 +4,16 @@
 TBD - created by archiving change security-and-sync-hardening. Update Purpose after archive.
 ## Requirements
 ### Requirement: Sync concurrency lock prevents duplicate sync execution
-系統 SHALL 在 `syncLocalPracticeSessions` 與 `syncLocalToCloud` 執行期間透過跨分頁安全鎖阻止並發調用。鎖的實作 SHALL 採 `navigator.locks` Web Locks API 為主（跨瀏覽器分頁共享、瀏覽器管理生命週期），並在 `navigator.locks` 不可用時降級為 timestamped localStorage lock（鎖鍵 `mindspark_sync_lock_ts`，30 秒過期防死鎖）。舊版 `window.__MINDSPARK_SYNC_LOCK__` 記憶體鎖 SHALL 被移除。`isSyncingPracticeSessions` 模組級旗標得以保留作為同分頁內第二重防護。鎖 SHALL 在同步與寫入的整個 lifecycle 中被持有，無論成功或失敗皆 SHALL 在執行完畢後釋放。當鎖不可得時，第二次呼叫 SHALL 立即返回空結果或拋出互斥錯誤並記錄 `console.warn`。
+系統 SHALL 在 `syncLocalPracticeSessions` 與 `syncLocalToCloud` 執行期間透過跨分頁安全鎖阻止並發調用（以 `navigator.locks` 為主，降級為 `mindspark_sync_lock_ts`）。當 fallback 鎖執行時間較長時，系統 MUST 定期續期鎖的時間戳租約（heartbeat renewal），鎖值格式 MUST 採用 `${timestamp}:${ownerId}`（保留前綴純時間戳相容既有 `parseInt` 逾時檢查），心跳續期與 `finally` 釋放皆 MUST 驗證 `ownerId` 一致性，防止改寫時間戳破壞 `current === token` 造成 30 秒殭屍鎖；同時維持原有的 30 秒無心跳過期接管與多頁搶鎖契約。
 
-#### Scenario: Duplicate sync call is rejected
-- **WHEN** `syncLocalPracticeSessions` 或 `syncLocalToCloud` 正在執行中
-- **AND** 另一個調用者（例如 React Effect 重跑、路由切換、另一個分頁）再次呼叫同步
-- **THEN** 第二次呼叫 SHALL 被拒絕或返回 `EMPTY_SYNC_RESULT`
-- **AND** 系統 SHALL 記錄 console.warn 說明跳過原因
-- **AND** 第一次呼叫 SHALL 不受影響，繼續正常執行
+#### Scenario: Long-running fallback sync renews lock lease
+- **WHEN** `navigator.locks` 不可用且同步作業持續超過 10 秒（例如大量題庫分批上傳）
+- **THEN** `runWithSyncLock` fallback 機制 SHALL 定期更新 `mindspark_sync_lock_ts` 中屬於自身 `ownerId` 的前綴時間戳
+- **AND** 在 `finally` 釋放鎖或元件卸載時先比對 `ownerId` 一致再刪除鎖並清除續期計時器
 
-#### Scenario: Lock is released after sync completion
-- **WHEN** 同步事務執行完畢（無論成功或失敗）
-- **THEN** 鎖 SHALL 被釋放（Web Locks 的 callback resolve 或清除 localStorage 鎖鍵）
-- **AND** 後續的 sync 呼叫 SHALL 能正常取得鎖並執行
-
-#### Scenario: Web Locks unavailable falls back to 30s timestamped localStorage lock
-- **WHEN** `navigator.locks.request` 不可用（例如舊版瀏覽器）
-- **THEN** 系統 SHALL 嘗試取得 timestamped localStorage lock（`mindspark_sync_lock_ts`）
-- **AND** 若 localStorage 中現存鎖值與當前時間差距 < 30000ms SHALL 視為被持有，拒絕此次併發
-- **AND** 若鎖值 >= 30000ms 或不存在 SHALL 視為可取得，寫入當前 timestamp 並繼續執行
-
-#### Scenario: Fallback lock self-clears after timeout
-- **WHEN** fallback localStorage lock 被取得但同步在 30s 內未完成（例如瀏覽器凍結、OOM）
-- **THEN** 後續呼叫在讀取鎖值時 SHALL 偵測到差距 >= 30000ms 並允許覆寫取得鎖
-- **AND** SHALL 記錄 `console.warn` 報告已偵測到過期鎖
-
-#### Scenario: Original memory lock is removed
-- **WHEN** 讀取 `services/cloudStorage.ts`
-- **THEN** 程式碼 SHALL NOT 包含 `window.__MINDSPARK_SYNC_LOCK__` 任何引用
+#### Scenario: Dead or frozen tab lock still expires after 30s without heartbeat
+- **WHEN** 持有 fallback 鎖的分頁凍結或崩潰導致超過 30000ms 未續期
+- **THEN** 後續呼叫 SHALL 仍可偵測過期鎖、記錄 `console.warn('[Sync] Detected expired fallback lock')` 並接管執行
 
 ### Requirement: syncLocalToCloud limits concurrent bank uploads
 系統 SHALL 對 `syncLocalToCloud` 的 bank 上傳加入並發上限，避免一次性觸發大量請求造成 Rate Limit。
@@ -94,4 +76,29 @@ TBD - created by archiving change security-and-sync-hardening. Update Purpose af
 - **WHEN** `syncLocalToCloud` 觸發
 - **THEN** 其讀取與更新本地 `BANKS_META` (寫入 `cloudSyncedAt`) 的全部非同步操作 SHALL 完整在 `runWithSyncLock` 封裝中被執行
 - **AND** 多個分頁同時登入時，對 `BANKS_META` 的讀寫會依序序列化執行，無法並發 Race。
+
+### Requirement: Stale-response protection for editing bank loader and domain hooks
+系統 MUST 移除未消費的 `quizPoolQuestions` 全量撈取邏輯，並為 `useAppDataLoader.loadEditingQuestions` 補齊 `loadVersionRef` + `bankId` 票據保護；`BankManager` MUST 透過可選 `loadedBankId` 與 `isQuestionsLoading` 確認目前顯示的題目與 `currentBankId` 一致後才允許編輯、匯入或匯出，防止快速切換題庫時發生跨庫洗白。此外，`useChunkedPractice`、`useStudyStats` 與 `useChallenges` 的資料抓取 MUST 使用請求序號與掛載守衛保護 `finally` 中的 `setLoading(false)`，且 `BankManager` 的 `refreshBanks` 與 `handleDeleteBank` MUST 使用 `try/finally` 釋放 loading 狀態。
+
+#### Scenario: Rapid bank switching rejects stale editingQuestions response
+- **WHEN** 使用者快速從題庫 A 切換至題庫 B，且題庫 A 的 `getQuestions('A')` 慢於題庫 B 的 `getQuestions('B')` 回傳
+- **THEN** `loadEditingQuestions` SHALL 丟棄題庫 A 的遲到回應
+- **AND** `BankManager` 在 `loadedBankId !== currentBankId` 期間 SHALL 鎖定或阻擋儲存/匯入/刪除，確保不會將題庫 A 的題目寫入題庫 B
+
+#### Scenario: Domain hook stale request does not clobber loading or logged-out state
+- **WHEN** `useChunkedPractice`、`useStudyStats` 或 `useChallenges` 觸發連續兩次抓取，或請求飛行中登出
+- **THEN** 僅最新請求序號且仍處於掛載／對應認證狀態的結果 SHALL 更新 state 與執行 `setLoading(false)`
+
+### Requirement: Concurrent bank refresh and auth state sequencing
+`useBankManager.refreshBanksData` 在持有 `isRefreshingRef` 等待 `confirmDialog` 期間，若收到新的刷新請求 MUST 複用進行中 Promise 或標記待重刷，不得直接回傳空陣列 `[]` 誤導呼叫端。`AuthContext` MUST 為 `getSession()` 與 `onAuthStateChange()` 建立事件序號／掛載守衛並為 `getSession()` 補上 `.catch(...)`，同時追蹤 `lastUserIdRef`，當 `SIGNED_IN` 偵測到不同 `user.id`（未經 `SIGNED_OUT` 直接切帳號）時亦 MUST 執行 `clearUserDataOnSignOut()`，防止晚回的 `getSession()` 覆寫較新的認證事件、跨帳號殘留資料或使 `loading` 永久卡死在 `true`。
+
+#### Scenario: Concurrent refreshBanksData does not return empty array prematurely
+- **WHEN** `refreshBanksData` 正在等待使用者操作 `confirmDialog`
+- **AND** 另一流程呼叫 `refreshBanksData()`
+- **THEN** 第二次呼叫 SHALL await 同一進行中任務（或於完成後重刷）並回傳真實題庫清單，不得回傳假 `[]`
+
+#### Scenario: Late getSession does not override newer auth state change
+- **WHEN** `onAuthStateChange` 已先觸發 `SIGNED_OUT`（或切換至 `userB`），隨後初始 `getSession()` 才 resolve 舊 session
+- **THEN** `AuthContext` SHALL 忽略過期的 `getSession()` 回應
+- **AND** 若 `getSession()` 發生網路異常，`.catch(...)` SHALL 確保 `loading` 最終設為 `false`
 

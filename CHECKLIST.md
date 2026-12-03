@@ -3,6 +3,21 @@
 此文件用於追蹤專案開發進度、待辦事項與已完成項目。
 
 ## 🟡 進行中 (In Progress)
+- [x] **[P0 Data Sync & Session Hardening]** `p0-data-sync-and-session-hardening` Group 0～4 實作與驗證完成
+    - [x] Group 0: 訪客登入接線 (`onExitGuestMode`)、`calculateNextInterval` `Math.round()`、`getGameMode()` 守衛、清理 `remediate-cross-verification-defects/`
+    - [x] Group 1: SM-2 雲端 hydrate 與 `dirty_sr`、`WriteResult` 錯誤契約與 60s 半開熔斷、`saveQuestions` 本地對稱、`saveChunkDraft` 移除 `isRewind`、`record_study_session_atomic` SQL & `runWithSyncLock` 續期
+    - [x] Group 2: `quizSessionId` 兩階段冪等結算與自動結算/`updateStreak`、`restoreSession` clamp + `RequestTicket`、`QuizCard` advancing lock + timer 清理、`getSharedBattlePersistence` `clearV2` 序列化與 `resumeBattle()`
+    - [x] Group 3: 移除 `quizPoolQuestions` + `editingQuestions` stale guard + `BankManager` 跨庫防護、Hooks 請求序號保護、`refreshBanksData` Promise 複用、`AuthContext` `authSeqRef` 與帳號直切清理
+    - [x] Group 4: Knip 0 死碼、`// ponytail:` 4 處標註核對、文件同步、`tsc`/`openspec validate`/`vite build` 通過（待隔離 DB 驗證 `BM-03` SQL migration）
+- [x] **[Plan Stress Test]** `p0-data-sync-and-session-hardening` 完成 code-grounded 壓力測試；新增時間戳報告與 benchmark，原始檔未覆寫
+    - [x] 核對 proposal/design/tasks 與 7 份 delta specs，產出 RPN、Health Score 及 Stage-2 handoff
+    - [x] 核實同步、結算、Battle V2 與 AuthContext 主要實碼／既有測試
+    - [ ] GATE 7：建立 disposable PostgreSQL migration/RPC 測試 harness；目前無 Supabase CLI、psql 或 SQL fixture，勿以 mock 視為通過
+- [x] **[Forensic Audit Fact-Check]** `2026-12-02-forensic-audit-fact-check` 逐項核實法醫審計報告（8 P0 / 11 P1 / 7 P2 / 3 P3 / 12 VFX），修正 7 處事實錯誤、新增 5 項未被發現的缺陷，並輸出 ROI 排序修復順序
+    - [x] 以現行 source 建立可追溯證據鏈（spacedRepetition / cloudStorage / cloudRepo / useQuizEngine / QuizCard / AppSessionContainer / battlePersistence / battleEngine）
+    - [x] 實測基線：`npx tsc --noEmit` 0 錯、`npm test -- --run` 72 檔 522 測全綠
+    - [x] 文件化原報告與前次核實的 7 處錯誤／過度推論（含 P0-03 假 UUID 入口、P1-11 chunk reset 測試）
+    - [x] 未修改任何應用程式碼、SQL、測試或正式資料
 - [x] **[P1 Data Integrity & Runtime Hardening]** `p1-data-integrity-and-runtime-hardening` 7 大階段 15 項任務、單元測試、防禦門禁、V8Q3 審計缺陷閉環 (W-01~03, S-01, P-01) 與全量品質閘門全數完成
     - [x] Phase 0: 基線與安全邊界 (資料隔離、測試鎖定)
     - [x] Phase 1: 型別與共用 Runtime Contract (`QuizFeedbackKind = 'correct' | 'wrong'`, `utils/typeGuards.ts` 擴充 `isQuestion`/`parseQuestions`、`type`×`answer` 形態交叉驗證、答案存在於 options 驗證、id:0 支援、5 則警告聚合)
@@ -129,6 +144,7 @@
 - [x] Legacy leaf/dead export 最終清理與 OpenSpec verify 結案；`AUDIT_REPORT.md` v2 判定通過
 
 ## 🟢 已完成 (Done)
+- [x] **[Forensic Audit Verification]** `2026-12-02-full-forensic-audit-and-battle-upgrade-plan` P0/P1/P2/P3 與 12 項戰鬥 VFX 發現逐項核實，建立證據／限制／改善順序報告；72 檔 522 測試與 `tsc --noEmit` 通過
 - [x] **[P0 Security & Core Experience Fixes]** 修復 5 大 P0 級核心體驗與安全缺陷 `fix-p0-core-experience-and-security`
     - [x] Phase 1: 基礎工具函式 `utils/dateUtils.ts` (本地時區格式化) + `services/storage.ts` (登出資料清理) 與單元測試
     - [x] Phase 2: UTC 時區修復（`analytics.ts` 與 `streak.ts` 替換為 `getLocalDateString()`）

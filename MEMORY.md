@@ -27,7 +27,7 @@
 
 <!-- BEGIN AUTO-GENERATED: MEMORY MAP -->
 ## Auto-Generated Memory Map
-- Refreshed: `2026-10-04 17:18`
+- Refreshed: `2026-12-03 16:25`
 - Project root: `C:\Users\user\Desktop\Quiz-app-`
 
 ### Key Files
@@ -61,11 +61,11 @@
 ### OpenSpec Snapshot
 - Main specs: `openspec/specs/`
 - Active changes: none detected.
-- Archived changes: `29`
-- [OS-ARC-001] `openspec/changes/archive/2026-10-04-p1-data-integrity-and-runtime-hardening/` (proposal, design, tasks, specs:3)
-- [OS-ARC-002] `openspec/changes/archive/2026-10-04-p1-learning-experience-and-stats/` (proposal, design, tasks, specs:6)
-- [OS-ARC-003] `openspec/changes/archive/enhance-quiz-experience/` (proposal, design, tasks, specs:2)
-- [OS-ARC-004] `openspec/changes/archive/quiz-ux-enhancement/` (proposal, tasks)
+- Archived changes: `30`
+- [OS-ARC-001] `openspec/changes/archive/2026-12-03-p0-data-sync-and-session-hardening/` (proposal, design, tasks, specs:8, audit_reports:3)
+- [OS-ARC-002] `openspec/changes/archive/2026-10-04-p1-data-integrity-and-runtime-hardening/` (proposal, design, tasks, specs:3)
+- [OS-ARC-003] `openspec/changes/archive/2026-10-04-p1-learning-experience-and-stats/` (proposal, design, tasks, specs:6)
+- [OS-ARC-004] `openspec/changes/archive/enhance-quiz-experience/` (proposal, design, tasks, specs:2)
 - [OS-ARC-005] `openspec/changes/archive/supabase-cloud-sync/` (proposal, tasks)
 
 ### Nested AGENTS
@@ -143,7 +143,8 @@
 - [FACT-070] Concurrency remediation: C1 upsert retry + isolated catch + cache loss guard; C2 chunk set-union; H1 index mutex lock; H2 node switch flush; H3 jitter token; P1 dagre purged; M1 visual guard; IW-2 variants module scope.
 - [FACT-071] Concurrency audit: automated gates green, cloud-leading merge, beforeunload flush verified.
 - [FACT-072] Codebase audit: 50-round review in `docs/CODEBASE_INNOVATION_AND_IMPROVEMENT_REPORT.md`.
-- [FACT-097] P0 Core & Security: `spaced_due` preserves urgency without shuffle; hotkey modifier/IME guards; `dateUtils.ts` local timezone; `clearUserDataOnSignOut` dual try-catch; `BattleArena` compact laptop layout (25vh/28vh).
+- [FACT-097] P0 Core/Sec: `spaced_due` urgency no shuffle; hotkey IME/mod guard; `dateUtils.ts` local tz; `clearUserDataOnSignOut` dual try-catch; `BattleArena` 25vh/28vh.
+- [FACT-098] P0 Sync/Hardening: archived `2026-12-03-p0-data-sync-and-session-hardening`; pitfalls `PIT-015`..`019` in `.agents/pitfalls.jsonl`; SQL migration `docs/migrations/supabase_study_sessions_unique_atomic_rpc.sql` pending staging DB verify.
 
 ## Active Decisions
 - [DEC-001] Rules in `AGENTS.md`, facts in `MEMORY.md`. No `GEMINI.md`.
@@ -161,13 +162,15 @@
 - [DEC-013] Battle architecture: pure engine, durable/presentation split, single asset registry.
 - [DEC-014] Battle testing: Node 22 + `pngjs` + Playwright Canvas. Audio registry lookup.
 - [DEC-015] Runtime asset lookup from `battleAssetRegistry.ts`; UI states do not widen actions.
-- [DEC-016] P0 Security & UX: `getLocalDateString()` for local dates; multi-tenant sign-out cleanup; IME hotkey guard; `spaced_due` urgency order; unmount isolation.
-- [DEC-017] P1 Learning Experience: 3-state single / 4-state multi comparison with set ops & WCAG ARIA; `autoAdvanceOnCorrect` (800ms standard/400ms battle, 2000ms deadline, Enter/unmount cleanup); achievement allowlist pruning (4 items, 100% Set alignment); settlement CAS gate (`sessionType: 'quiz' | 'focus'`).
-- [DEC-018] P1 Audit Remediation (OPUS_X7R2): `settleCurrentSession` marks settled only upon storage success; chunk multi-point settlement defense (`onChunkComplete` + summary CTA retry); `handleExitQuiz` async await eliminates race; dynamic ARIA label `正確答案: ${opt}`; timers cleared on transition; dead code purged.
-- [DEC-019] P1 Settlement Resilience Final Closure: `settleCurrentSession` returns `Promise<boolean>`; `handleExitQuiz` retains `sessionStartTime` upon failure with toast warning; `onChunkComplete` blocks advancement on failure with completion id reset; `AppHeader` & `MobileNav` intercept mid-quiz exits via `handleHeaderNavigate` (W-04).
-- [DEC-020] QuizResult Props Async Alignment: `onRetry`, `onRestart`, `onHome` support `() => void | Promise<void>`; `AppContent` awaits `quizEngine.handleExitQuiz()`.
-- [DEC-021] P1 Data Integrity & Runtime Hardening: `isQuestion`/`parseQuestions` unknown guards with 5-warn aggregation; storage read/write two-way closed defense; BOM `^\uFEFF+` sanitization & Blob URL 1000ms delay revoke; Howler lazy singleton audio cue (`stop()` without `unload()`); `use-sound` purged; inline `<head>` theme bootstrap fail-open to light.
-- [DEC-022] P1 V8Q3 Audit Hardening: `isQuestion` validates explicit `type` × `answer` shape; cloud storage enforces `parseQuestions` on read/write/retry & protects `forceDeleteAll`; BankManager Toast reflects `data.length`; export timers cleaned on unmount; Playwright E2E smoke tests verified on desktop + mobile viewports.
+- [DEC-016] P0 Sec/UX: `getLocalDateString()`; multi-tenant sign-out cleanup; IME hotkey guard; `spaced_due` urgency; unmount isolation.
+- [DEC-017] P1 Learn/Stats: 3/4-state set ops + WCAG ARIA; `autoAdvanceOnCorrect` (800ms/400ms, 2000ms cap); 4 achievements allowlist; CAS settlement (`quiz|focus`).
+- [DEC-018] P1 Audit (OPUS_X7R2): settle flag only on storage ok; chunk multi-point retry; `handleExitQuiz` await; ARIA `正確答案: ${opt}`; timer cleanup.
+- [DEC-019] P1 Settlement: `settleCurrentSession(): Promise<boolean>`; keep `sessionStartTime` on fail; `onChunkComplete` block on fail; `handleHeaderNavigate` (W-04).
+- [DEC-020] QuizResult async props: `onRetry`/`onRestart`/`onHome` `Promise<void>`; `AppContent` awaits `handleExitQuiz()`.
+- [DEC-021] P1 Integrity: `isQuestion`/`parseQuestions` unknown guards; 2-way storage defense; BOM strip + 1000ms Blob revoke; Howler singleton (`stop()` only); inline light theme bootstrap.
+- [DEC-022] P1 V8Q3: `isQuestion` `type`×`answer`; cloud `parseQuestions` + `forceDeleteAll`; Toast `data.length`; export timer unmount cleanup; E2E 8/8 desktop+mobile.
+- [DEC-023] P0 Sync/Session: `WriteResult` (`saved|degraded|failed`) + 60s practice CB; `record_study_session_atomic` RPC + fail-fast; 2-phase idempotent `settleCurrentSession` + `updateStreak()`; `getSharedBattlePersistence` serialized `clearV2()` + `generation` + `quizSessionId`; `useAppDataLoader` stale guard + `BankManager` `loadedBankId`; `AuthContext` `authSeqRef`/`lastUserIdRef` reset.
+- [DEC-024] P0 Audit Remediation: `AppSessionContainer` `[userId]` + refs (no self-cancel); `chunked` `quizSessionId`=`${sessionId}:${chunkIndex}`; `checkIsTableMissingError` `42P01`; `getPracticeSessions` `getAllPracticeSessions()` + `hasStatusTransition`; `expectedUserId`/`isCancelled` + ABA guards; `saveQuestions([], { forceDeleteAll })` pre-local guard; `toBoundedInt` + `answeredCount>0` streak + `inFlightExitRef` + `QuizResult` `!settled` guard.
 
 ## Hotspots
 - [HOT-001] `App.tsx` & `vite.config.ts`: Chunking & providers.

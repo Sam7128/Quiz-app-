@@ -72,7 +72,9 @@ const DashboardBase: React.FC<DashboardProps> = ({
   const { startQuizByBank } = useQuiz();
 
   const handleFocusComplete = React.useCallback((durationSeconds: number) => {
-    void repository.recordStudySession(0, 0, durationSeconds, 'focus');
+    void repository.recordStudySession(0, 0, durationSeconds, 'focus').catch((err) => {
+      console.warn('[Dashboard] Failed to record focus study session:', err);
+    });
   }, [repository]);
 
   // Drag State

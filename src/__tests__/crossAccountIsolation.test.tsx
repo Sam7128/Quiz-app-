@@ -32,6 +32,8 @@ const mockCloudStorage = vi.hoisted(() => ({
   getCloudBankMeta: vi.fn().mockResolvedValue([]),
   getCloudPracticeSessions: vi.fn().mockResolvedValue([]),
   syncLocalPracticeSessions: vi.fn().mockResolvedValue({ uploaded: 0, dirty: 0 }),
+  hydrateCloudSpacedRepetition: vi.fn().mockResolvedValue(0),
+  retryDirtySpacedRepetition: vi.fn().mockResolvedValue(0),
 }));
 
 vi.mock('../../services/cloudStorage', async (importOriginal) => {
@@ -43,6 +45,8 @@ vi.mock('../../services/cloudStorage', async (importOriginal) => {
     getCloudBankMeta: mockCloudStorage.getCloudBankMeta,
     getCloudPracticeSessions: mockCloudStorage.getCloudPracticeSessions,
     syncLocalPracticeSessions: mockCloudStorage.syncLocalPracticeSessions,
+    hydrateCloudSpacedRepetition: mockCloudStorage.hydrateCloudSpacedRepetition,
+    retryDirtySpacedRepetition: mockCloudStorage.retryDirtySpacedRepetition,
   };
 });
 
@@ -50,6 +54,7 @@ import App from '../../App';
 import { AuthProvider } from '../../contexts/AuthContext';
 import { ThemeProvider } from '../../contexts/ThemeContext';
 import { ToastProvider } from '../../contexts/ToastContext';
+import { ToastContainer } from '../../components/ToastContainer';
 import { ConfirmProvider } from '../../components/ConfirmDialog';
 import { RepositoryProvider } from '../../contexts/RepositoryContext';
 
@@ -84,6 +89,7 @@ describe('Cross-Account Memory Isolation (C1 Fix)', () => {
             <ToastProvider>
               <ConfirmProvider>
                 <App />
+                <ToastContainer />
               </ConfirmProvider>
             </ToastProvider>
           </RepositoryProvider>
@@ -149,5 +155,109 @@ describe('Cross-Account Memory Isolation (C1 Fix)', () => {
 
     // HARD ASSERTION: User A's question stem MUST NOT exist anywhere in DOM or memory
     expect(screen.queryByText(secretQuestionA)).toBeNull();
+  });
+
+  it('BM-08: 同步飛行中登出後，遲到 resolve 的 syncLocalPracticeSessions 不得彈出幽靈 Toast', async () => {
+    let resolveSync!: (value: { uploaded: number; skipped: number; failed: number; dirty: number }) => void;
+    mockCloudStorage.syncLocalPracticeSessions.mockImplementationOnce(
+      () => new Promise((resolve) => {
+        resolveSync = resolve;
+      })
+    );
+
+    const userA = { id: 'user-a-sync', email: 'a-sync@test.com' };
+    mockCloudStorage.getCloudBanks.mockResolvedValue([]);
+    mocks.getSession.mockResolvedValueOnce({
+      data: { session: { user: userA } }
+    });
+
+    renderApp();
+
+    await screen.findByText('歡迎回來，學習者！');
+    expect(mockCloudStorage.syncLocalPracticeSessions).toHaveBeenCalledTimes(1);
+
+    // Sign out while syncLocalPracticeSessions is still in-flight
+    await act(async () => {
+      mocks.getAuthStateCallback()?.('SIGNED_OUT', null);
+    });
+
+    // Resolve the stale in-flight sync after logout
+    await act(async () => {
+      resolveSync({ uploaded: 3, skipped: 0, failed: 0, dirty: 1 });
+      await Promise.resolve();
+    });
+
+    expect(screen.queryByText(/已同步 3 筆分階段練習到雲端/)).toBeNull();
+    expect(screen.queryByText(/待重試同步/)).toBeNull();
+  });
+
+  it('BM-08: A→B 直切帳號期間，A 飛行中的 syncLocalPracticeSessions 遲到 resolve 不彈幽靈 Toast 且 B 不殘留 A 髒資料', async () => {
+    let resolveSyncA!: (value: { uploaded: number; skipped: number; dirty: number }) => void;
+    mockCloudStorage.syncLocalPracticeSessions
+      .mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            resolveSyncA = resolve;
+          })
+      )
+      .mockResolvedValueOnce({ uploaded: 0, skipped: 0, dirty: 0 });
+
+    mocks.getSession.mockResolvedValueOnce({
+      data: { session: { user: userA } }
+    });
+    mockCloudStorage.getCloudBanks.mockResolvedValue([]);
+
+    renderApp();
+    await screen.findByText('歡迎回來，學習者！');
+    expect(mockCloudStorage.syncLocalPracticeSessions).toHaveBeenCalledTimes(1);
+
+    localStorage.setItem('mindspark_dirty_sr', JSON.stringify(['q-dirty-a']));
+    localStorage.setItem('mindspark_dirty_banks', JSON.stringify(['bank-dirty-a']));
+
+    // Direct A->B switch via onAuthStateChange without intermediate SIGNED_OUT
+    await act(async () => {
+      mocks.getAuthStateCallback()?.('SIGNED_IN', { user: userB });
+    });
+
+    await screen.findByText('歡迎回來，學習者！');
+    expect(localStorage.getItem('mindspark_dirty_sr')).toBeNull();
+    expect(localStorage.getItem('mindspark_dirty_banks')).toBeNull();
+
+    // Resolve A's stale sync after switching to B
+    await act(async () => {
+      resolveSyncA({ uploaded: 4, skipped: 0, dirty: 2 });
+      await Promise.resolve();
+    });
+
+    expect(screen.queryByText(/已同步 4 筆分階段練習到雲端/)).toBeNull();
+    expect(screen.queryByText(/待重試同步/)).toBeNull();
+  });
+
+  it('BM-08 正向掛載: 正常登入不會因 useChunkedPractice re-render 自我取消 hydrate 與同步 Toast', async () => {
+    let isHydrateCancelled: (() => boolean) | undefined;
+    mockCloudStorage.hydrateCloudSpacedRepetition.mockImplementationOnce(
+      async (opts?: { isCancelled?: () => boolean }) => {
+        isHydrateCancelled = opts?.isCancelled;
+        await new Promise((r) => setTimeout(r, 20));
+        return opts?.isCancelled?.() ? 0 : 1;
+      }
+    );
+    mockCloudStorage.retryDirtySpacedRepetition.mockResolvedValueOnce(1);
+    mockCloudStorage.syncLocalPracticeSessions.mockImplementationOnce(async () => {
+      await new Promise((r) => setTimeout(r, 20));
+      return { uploaded: 2, skipped: 0, dirty: 0 };
+    });
+
+    mocks.getSession.mockResolvedValueOnce({
+      data: { session: { user: userA } }
+    });
+    mockCloudStorage.getCloudBanks.mockResolvedValue([]);
+
+    renderApp();
+    await screen.findByText('歡迎回來，學習者！');
+
+    await screen.findByText(/已同步 2 筆分階段練習到雲端/);
+    expect(isHydrateCancelled?.()).toBe(false);
+    expect(mockCloudStorage.retryDirtySpacedRepetition).toHaveBeenCalledTimes(1);
   });
 });

@@ -955,9 +955,10 @@ describe('Adversarial Bypass & Chaos Engineering Gate (Challenger)', () => {
         });
       }).not.toThrow();
 
+      // D5 Fail-Fast 契約：學習統計寫入失敗必須顯式拋錯，交由結算匯流排攔截重試
       expect(() => {
         recordLocalStudySession(10, 8, 300, 'quiz');
-      }).not.toThrow();
+      }).toThrow();
 
       setItemSpy.mockImplementation(() => {
         throw new DOMException('SecurityError: The operation is insecure.', 'SecurityError');

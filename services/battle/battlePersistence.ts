@@ -24,7 +24,7 @@ export interface BattlePersistenceSigner {
 export interface BattlePersistence {
   load: () => Promise<BattleProgressState | null>;
   write: (progress: BattleProgressState) => Promise<void>;
-  clearV2: () => void;
+  clearV2: () => Promise<void>;
 }
 
 const defaultBattlePersistenceSigner: BattlePersistenceSigner = {
@@ -250,14 +250,17 @@ export function createBattlePersistence(
 ): BattlePersistence {
   let lastEncoded: string | null = null;
   let writeQueue: Promise<void> = Promise.resolve();
+  let generation = 0;
 
   const write = (progress: BattleProgressState): Promise<void> => {
+    const writeGeneration = generation;
     writeQueue = writeQueue.then(async () => {
-      if (!storage) return;
+      if (!storage || writeGeneration !== generation) return;
       const encoded = encodeBattleSnapshot(progress);
       if (!encoded || encoded === lastEncoded) return;
       try {
         const signature = await signer.sign(encoded);
+        if (writeGeneration !== generation) return;
         storage.setItem(BATTLE_STATE_V2_KEY, encoded);
         storage.setItem(BATTLE_STATE_V2_SIGNATURE_KEY, signature);
         lastEncoded = encoded;
@@ -295,10 +298,9 @@ export function createBattlePersistence(
     }
   };
 
-  return {
-    load,
-    write,
-    clearV2: () => {
+  const clearV2 = (): Promise<void> => {
+    generation += 1;
+    writeQueue = writeQueue.then(async () => {
       try {
         storage?.removeItem(BATTLE_STATE_V2_KEY);
         storage?.removeItem(BATTLE_STATE_V2_SIGNATURE_KEY);
@@ -306,6 +308,34 @@ export function createBattlePersistence(
       } catch (error) {
         console.warn('[BattlePersistence] Clear failed.', error);
       }
-    },
+    }).catch(error => {
+      console.warn('[BattlePersistence] Write queue recovered after clear failure.', error);
+    });
+    return writeQueue;
   };
+
+  return {
+    load,
+    write,
+    clearV2,
+  };
+}
+
+const sharedPersistenceByStorage = new WeakMap<BattlePersistenceStorage, BattlePersistence>();
+let sharedNullPersistence: BattlePersistence | null = null;
+
+export function getSharedBattlePersistence(
+  storage: BattlePersistenceStorage | null = createDefaultStorage(),
+): BattlePersistence {
+  if (!storage) {
+    if (!sharedNullPersistence) {
+      sharedNullPersistence = createBattlePersistence(null);
+    }
+    return sharedNullPersistence;
+  }
+  const existing = sharedPersistenceByStorage.get(storage);
+  if (existing) return existing;
+  const created = createBattlePersistence(storage);
+  sharedPersistenceByStorage.set(storage, created);
+  return created;
 }

@@ -11,7 +11,11 @@ import { useBankManager } from '../hooks/useBankManager';
 import { useAppDataLoader } from '../hooks/useAppDataLoader';
 import { useChunkedPractice } from '../hooks/useChunkedPractice';
 import { ChunkMeta } from '../types/battleTypes';
-import { syncLocalPracticeSessions } from '../services/cloudStorage';
+import {
+  syncLocalPracticeSessions,
+  hydrateCloudSpacedRepetition,
+  retryDirtySpacedRepetition
+} from '../services/cloudStorage';
 import { AppContent } from './AppContent';
 import { initialAppState, appReducer } from '../reducers/appReducer';
 
@@ -25,7 +29,8 @@ interface AppSessionContainerProps {
 export const AppSessionContainer: React.FC<AppSessionContainerProps> = ({
   user,
   guestMode,
-  onSignOut
+  onSignOut,
+  onExitGuestMode
 }) => {
   const repository = useRepository();
   const toast = useToast();
@@ -36,7 +41,11 @@ export const AppSessionContainer: React.FC<AppSessionContainerProps> = ({
     guestMode
   });
   const [isCreatingChunkSession, setIsCreatingChunkSession] = useState(false);
-  const hasSyncedPracticeRef = useRef(false);
+  const syncedUserIdRef = useRef<string | null>(null);
+  const activeUserIdRef = useRef<string | null>(user?.id ?? null);
+  activeUserIdRef.current = user?.id ?? null;
+  const toastRef = useRef(toast);
+  toastRef.current = toast;
 
   // Data State
   const [mistakeLog, setMistakeLog] = useState(repository.getMistakeLog());
@@ -46,7 +55,9 @@ export const AppSessionContainer: React.FC<AppSessionContainerProps> = ({
       currentQuestionIndex: number;
       score: number;
       wrongQuestionIds: string[];
+      userAnswerMap?: Record<string, string | string[]>;
     }) => void;
+    loadActiveSessions: () => Promise<void>;
   } | null>(null);
 
   const handleViewChange = useCallback((nextView: AppView) => {
@@ -62,11 +73,10 @@ export const AppSessionContainer: React.FC<AppSessionContainerProps> = ({
   });
 
   // Initialization & Data Loading (loading is false since session is active)
-  const { quizPoolQuestions, editingQuestions } = useAppDataLoader({
+  const { editingQuestions, editingQuestionsBankId, isEditingQuestionsLoading } = useAppDataLoader({
     repository,
     dispatch,
     refreshBanksData: bankManager.refreshBanksData,
-    selectedQuizBankIds: appState.selectedQuizBankIds,
     editingBankId: appState.editingBankId,
     loading: false
   });
@@ -79,6 +89,7 @@ export const AppSessionContainer: React.FC<AppSessionContainerProps> = ({
     currentQuestionIndex: number;
     score: number;
     wrongQuestionIds: string[];
+    userAnswerMap?: Record<string, string | string[]>;
   }) => {
     chunkedPracticeRef.current?.updateChunkDraft(payload);
   }, []);
@@ -111,7 +122,8 @@ export const AppSessionContainer: React.FC<AppSessionContainerProps> = ({
         draft ? {
           currentQuestionIndex: draft.currentQuestionIndex,
           score: draft.score,
-          wrongQuestionIds: draft.wrongQuestionIds
+          wrongQuestionIds: draft.wrongQuestionIds,
+          ...(draft.userAnswerMap !== undefined ? { userAnswerMap: draft.userAnswerMap } : {}),
         } : undefined
       );
       dispatch({ type: 'set_view', view: 'quiz' });
@@ -120,26 +132,57 @@ export const AppSessionContainer: React.FC<AppSessionContainerProps> = ({
   chunkedPracticeRef.current = {
     completeChunk: chunkedPractice.completeChunk,
     updateChunkDraft: chunkedPractice.updateChunkDraft,
+    loadActiveSessions: chunkedPractice.loadActiveSessions,
   };
 
+  const userId = user?.id ?? null;
+
   useEffect(() => {
-    if (!user) {
-      hasSyncedPracticeRef.current = false;
+    if (!userId) {
+      syncedUserIdRef.current = null;
       return;
     }
-    if (hasSyncedPracticeRef.current) return;
-    hasSyncedPracticeRef.current = true;
+    if (syncedUserIdRef.current === userId) return;
+    syncedUserIdRef.current = userId;
 
-    void syncLocalPracticeSessions().then((result) => {
+    let cancelled = false;
+    const expectedUserId = userId;
+
+    void hydrateCloudSpacedRepetition({
+      expectedUserId,
+      isCancelled: () => cancelled
+    })
+      .then(() => {
+        if (cancelled) return 0;
+        return retryDirtySpacedRepetition({
+          expectedUserId,
+          isCancelled: () => cancelled
+        });
+      })
+      .catch((err) => {
+        console.warn('[AppSessionContainer] SM-2 hydrate/retry failed:', err);
+      });
+
+    void syncLocalPracticeSessions({
+      expectedUserId,
+      isCancelled: () => cancelled
+    }).then(async (result) => {
+      if (cancelled || activeUserIdRef.current !== expectedUserId) return;
       if (result.uploaded > 0) {
-        toast.success(`已同步 ${result.uploaded} 筆分階段練習到雲端`);
+        toastRef.current.success(`已同步 ${result.uploaded} 筆分階段練習到雲端`);
       }
       if (result.dirty > 0) {
-        toast.warning(`有 ${result.dirty} 筆分階段練習待重試同步`);
+        toastRef.current.warning(`有 ${result.dirty} 筆分階段練習待重試同步`);
       }
-      void chunkedPractice.loadActiveSessions();
+      await chunkedPracticeRef.current?.loadActiveSessions();
+    }).catch((err) => {
+      console.warn('[AppSessionContainer] Practice session sync failed:', err);
     });
-  }, [chunkedPractice, toast, user]);
+
+    return () => {
+      cancelled = true;
+    };
+  }, [userId]);
 
   const handleCreateChunkSession = useCallback(async (chunkSize: number) => {
     setIsCreatingChunkSession(true);
@@ -234,13 +277,15 @@ export const AppSessionContainer: React.FC<AppSessionContainerProps> = ({
         folders: appState.folders,
         editingBankId: appState.editingBankId,
         selectedQuizBankIds: appState.selectedQuizBankIds,
-        quizPoolQuestions,
         editingQuestions,
+        editingQuestionsBankId,
+        isEditingQuestionsLoading,
         mistakeLog,
       }}
       actions={{
         dispatch,
         signOut: onSignOut,
+        onExitGuestMode,
         handleViewChange,
         handleToggleGameMode,
         handleSystemNuke,

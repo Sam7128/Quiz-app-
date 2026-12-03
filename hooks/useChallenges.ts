@@ -1,4 +1,4 @@
-import { useState, useEffect, useCallback } from 'react';
+import { useState, useEffect, useCallback, useRef } from 'react';
 import { 
   getMyChallenges, 
   acceptChallenge, 
@@ -20,8 +20,10 @@ interface UseChallengesReturn {
 export const useChallenges = (isAuthenticated: boolean): UseChallengesReturn => {
   const [challenges, setChallenges] = useState<ChallengeWithDetails[]>([]);
   const [loading, setLoading] = useState(true);
+  const fetchSeqRef = useRef(0);
 
   const fetchChallenges = useCallback(async () => {
+    const seq = ++fetchSeqRef.current;
     if (!isAuthenticated) {
       setChallenges([]);
       setLoading(false);
@@ -31,11 +33,14 @@ export const useChallenges = (isAuthenticated: boolean): UseChallengesReturn => 
     setLoading(true);
     try {
       const data = await getMyChallenges();
+      if (seq !== fetchSeqRef.current) return;
       setChallenges(data);
     } catch (error) {
       console.error('Error fetching challenges:', error);
     } finally {
-      setLoading(false);
+      if (seq === fetchSeqRef.current) {
+        setLoading(false);
+      }
     }
   }, [isAuthenticated]);
 

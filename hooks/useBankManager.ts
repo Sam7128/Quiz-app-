@@ -41,57 +41,68 @@ export const useBankManager = ({
 }: UseBankManagerParams): UseBankManagerReturn => {
   const confirmDialog = useConfirm();
   const toast = useToast();
-  const isRefreshingRef = useRef(false);
+  const inFlightRefreshPromiseRef = useRef<Promise<BankMetadata[]> | null>(null);
+  const pendingRefreshRequestedRef = useRef(false);
 
-  const refreshBanksData = useCallback(async () => {
-    if (isRefreshingRef.current) {
-      return [];
+  const refreshBanksData = useCallback(async (): Promise<BankMetadata[]> => {
+    if (inFlightRefreshPromiseRef.current) {
+      pendingRefreshRequestedRef.current = true;
+      return inFlightRefreshPromiseRef.current;
     }
-    isRefreshingRef.current = true;
 
-    try {
-      let latest = await repository.getBanks();
+    const executeRefresh = async (): Promise<BankMetadata[]> => {
+      let latest: BankMetadata[] = [];
+      do {
+        pendingRefreshRequestedRef.current = false;
+        latest = await repository.getBanks();
 
-      const localMeta = getBanksMeta();
-      const unsyncedLocalMeta = localMeta.filter(b => !b.cloudSyncedAt);
+        const localMeta = getBanksMeta();
+        const unsyncedLocalMeta = localMeta.filter(b => !b.cloudSyncedAt);
 
-      if (user && unsyncedLocalMeta.length > 0) {
-        const message = latest.length === 0
-          ? '偵測到您在本地端有題庫，但雲端是空的。是否要將本地題庫上傳至雲端同步？'
-          : `偵測到您在本地端有 ${unsyncedLocalMeta.length} 個新題庫尚未同步至雲端。是否要上傳同步？`;
+        if (user && unsyncedLocalMeta.length > 0) {
+          const message = latest.length === 0
+            ? '偵測到您在本地端有題庫，但雲端是空的。是否要將本地題庫上傳至雲端同步？'
+            : `偵測到您在本地端有 ${unsyncedLocalMeta.length} 個新題庫尚未同步至雲端。是否要上傳同步？`;
 
-        if (await confirmDialog({ title: '同步題庫', message })) {
-          try {
-            const syncResult = await repository.syncLocalToCloud(unsyncedLocalMeta);
-            latest = await repository.getBanks();
-            if (syncResult.failed.length === 0) {
-              toast.success('同步完成！');
-            } else if (syncResult.successIds.length > 0) {
-              toast.warning(`同步部分成功！${syncResult.successIds.length} 個題庫同步成功，${syncResult.failed.length} 個失敗。`);
-            } else {
-              toast.error(`同步失敗！所有 ${syncResult.failed.length} 個題庫同步失敗，請稍後重試。`);
+          if (await confirmDialog({ title: '同步題庫', message })) {
+            try {
+              const syncResult = await repository.syncLocalToCloud(unsyncedLocalMeta);
+              latest = await repository.getBanks();
+              if (syncResult.failed.length === 0) {
+                toast.success('同步完成！');
+              } else if (syncResult.successIds.length > 0) {
+                toast.warning(`同步部分成功！${syncResult.successIds.length} 個題庫同步成功，${syncResult.failed.length} 個失敗。`);
+              } else {
+                toast.error(`同步失敗！所有 ${syncResult.failed.length} 個題庫同步失敗，請稍後重試。`);
+              }
+            } catch (err) {
+              console.error('[BankManager] Sync failed with exception:', err);
+              const msg = err instanceof Error ? err.message : String(err);
+              toast.error(`同步失敗：${msg}`);
             }
-          } catch (err) {
-            console.error('[BankManager] Sync failed with exception:', err);
-            const msg = err instanceof Error ? err.message : String(err);
-            toast.error(`同步失敗：${msg}`);
           }
         }
-      }
 
-      const folderMap = getBankFolderMap();
-      latest = latest.map(b => ({
-        ...b,
-        folderId: Object.prototype.hasOwnProperty.call(folderMap, b.id) ? folderMap[b.id] : b.folderId
-      }));
+        const folderMap = getBankFolderMap();
+        latest = latest.map(b => ({
+          ...b,
+          folderId: Object.prototype.hasOwnProperty.call(folderMap, b.id) ? folderMap[b.id] : b.folderId
+        }));
 
-      const latestFolders = getFolders();
-      dispatch({ type: 'sync_banks_data', banks: latest, folders: latestFolders });
+        const latestFolders = getFolders();
+        dispatch({ type: 'sync_banks_data', banks: latest, folders: latestFolders });
+      } while (pendingRefreshRequestedRef.current);
 
       return latest;
-    } finally {
-      isRefreshingRef.current = false;
-    }
+    };
+
+    const promise = executeRefresh().finally(() => {
+      if (inFlightRefreshPromiseRef.current === promise) {
+        inFlightRefreshPromiseRef.current = null;
+      }
+    });
+    inFlightRefreshPromiseRef.current = promise;
+    return promise;
   }, [confirmDialog, dispatch, repository, toast, user]);
 
   const handleCreateFolder = useCallback((name: string) => {

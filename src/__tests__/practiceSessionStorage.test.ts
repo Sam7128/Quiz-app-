@@ -18,14 +18,21 @@ vi.mock('../../services/supabase', () => ({
   },
 }));
 
-import { syncLocalPracticeSessions } from '../../services/cloudStorage';
+import {
+  syncLocalPracticeSessions,
+  saveCloudPracticeSession,
+  mergeChunkedPracticeSessions,
+  resetCloudPracticeAvailability
+} from '../../services/cloudStorage';
+
+const TEST_BANK_UUID = '11111111-1111-4111-8111-111111111111';
 
 const createSession = (id: string, status: ChunkedPracticeSession['status'], updatedAt: number): ChunkedPracticeSession => ({
   id,
   userId: 'user-1',
-  bankIds: ['bank-a'],
+  bankIds: [TEST_BANK_UUID],
   bankNames: ['Bank A'],
-  bankQuestionMap: { 'bank-a': ['q-1', 'q-2'] },
+  bankQuestionMap: { [TEST_BANK_UUID]: ['q-1', 'q-2'] },
   chunkSize: 20,
   questionIds: ['q-1', 'q-2'],
   chunks: [
@@ -134,9 +141,9 @@ describe('practice session storage', () => {
       data: [{
         id: 'session-1',
         user_id: 'user-1',
-        bank_ids: ['bank-a'],
+        bank_ids: [TEST_BANK_UUID],
         bank_names: ['Bank A'],
-        bank_question_map: { 'bank-a': ['q-1', 'q-2'] },
+        bank_question_map: { [TEST_BANK_UUID]: ['q-1', 'q-2'] },
         chunk_size: 20,
         question_ids: ['q-1', 'q-2'],
         chunks: local.chunks,
@@ -256,16 +263,16 @@ describe('practice session storage', () => {
       data: [{
         id: 'session-rewrite',
         user_id: 'user-1',
-        bank_ids: ['bank-a'],
+        bank_ids: [TEST_BANK_UUID],
         bank_names: ['Bank A'],
-        bank_question_map: { 'bank-a': ['q-1', 'q-2'] },
+        bank_question_map: { [TEST_BANK_UUID]: ['q-1', 'q-2'] },
         chunk_size: 20,
         question_ids: ['q-1', 'q-2'],
         chunks: [{
           ...local.chunks[0],
           status: 'completed',
         }],
-        status: 'active',
+        status: 'completed',
         created_at: new Date(local.createdAt).toISOString(),
         updated_at: new Date(local.updatedAt + 60_000).toISOString(),
       }],
@@ -289,9 +296,9 @@ describe('practice session storage', () => {
     const cloudData = {
       id: 'session-future',
       user_id: 'user-1',
-      bank_ids: ['bank-a'],
+      bank_ids: [TEST_BANK_UUID],
       bank_names: ['Bank A'],
-      bank_question_map: { 'bank-a': ['q-1', 'q-2'] },
+      bank_question_map: { [TEST_BANK_UUID]: ['q-1', 'q-2'] },
       chunk_size: 20,
       question_ids: ['q-1', 'q-2'],
       chunks: localFuture.chunks,
@@ -316,9 +323,9 @@ describe('practice session storage', () => {
     const cloudDriftData = {
       id: 'session-drift',
       user_id: 'user-1',
-      bank_ids: ['bank-a'],
+      bank_ids: [TEST_BANK_UUID],
       bank_names: ['Bank A'],
-      bank_question_map: { 'bank-a': ['q-1', 'q-2'] },
+      bank_question_map: { [TEST_BANK_UUID]: ['q-1', 'q-2'] },
       chunk_size: 20,
       question_ids: ['q-1', 'q-2'],
       chunks: localDrift.chunks,
@@ -365,5 +372,240 @@ describe('practice session storage', () => {
     
     // 驗證執行完畢後鎖已釋放
     expect(activeLocks.has('mindspark_practice_sync')).toBe(false);
+  });
+
+  it('BM-06: degraded/missing table keeps local dirty session and recovers after 60s cooldown', async () => {
+    vi.useFakeTimers();
+    try {
+      resetCloudPracticeAvailability();
+      const baseTime = 1_700_000_000_000;
+      vi.setSystemTime(baseTime);
+      supabaseMocks.getUser.mockResolvedValue({ data: { user: { id: 'user-1' } } });
+
+      const upsertMock = vi.fn().mockResolvedValue({
+        error: { code: '42P01', message: 'relation "practice_sessions" does not exist' }
+      });
+      supabaseMocks.from.mockReturnValue({ upsert: upsertMock });
+
+      const repo = new CloudStorageRepository();
+      const session = createSession('session-degraded-1', 'active', baseTime);
+      await repo.savePracticeSession(session);
+
+      const savedLocal = getAllPracticeSessions().find((s) => s.id === 'session-degraded-1');
+      expect(savedLocal?.dirty).toBe(true);
+      expect(savedLocal?.lastSyncError).toBe('cloud degraded');
+      expect(savedLocal?.retryCount).toBe(0);
+      expect(upsertMock).toHaveBeenCalledTimes(1);
+
+      // Within 60s cooldown: circuit breaker MUST short-circuit without calling Supabase again
+      vi.setSystemTime(baseTime + 30_000);
+      await repo.savePracticeSession(session);
+      expect(upsertMock).toHaveBeenCalledTimes(1);
+
+      // Advance past 60s cooldown and restore healthy cloud response
+      vi.setSystemTime(baseTime + 61_000);
+      upsertMock.mockResolvedValue({ error: null });
+
+      await repo.savePracticeSession(session);
+      expect(upsertMock).toHaveBeenCalledTimes(2);
+      expect(getAllPracticeSessions().find((s) => s.id === 'session-degraded-1')).toBeUndefined();
+    } finally {
+      resetCloudPracticeAvailability();
+      vi.useRealTimers();
+    }
+  });
+
+  it('BM-06: rejects non-UUID bankIds at cloud boundary with degraded and preserves local dirty cache', async () => {
+    resetCloudPracticeAvailability();
+    supabaseMocks.getUser.mockResolvedValue({ data: { user: { id: 'user-1' } } });
+    const session: ChunkedPracticeSession = {
+      ...createSession('session-non-uuid', 'active', Date.now()),
+      bankIds: ['non-uuid-bank'],
+      bankQuestionMap: { 'non-uuid-bank': ['q-1'] }
+    };
+
+    const writeResult = await saveCloudPracticeSession(session);
+    expect(writeResult).toBe('degraded');
+    expect(supabaseMocks.from).not.toHaveBeenCalled();
+
+    const repo = new CloudStorageRepository();
+    await repo.savePracticeSession(session);
+    const local = getAllPracticeSessions().find((s) => s.id === 'session-non-uuid');
+    expect(local?.dirty).toBe(true);
+  });
+
+  it('mergeChunkedPracticeSessions treats abandoned as monotonic terminal state', () => {
+    const baseLocal = createSession('session-mono', 'abandoned', 1000);
+    const local: ChunkedPracticeSession = {
+      ...baseLocal,
+      chunks: [{ ...baseLocal.chunks[0], status: 'pending' }]
+    };
+    const cloud = createSession('session-mono', 'active', 2000);
+    const merged = mergeChunkedPracticeSessions(local, cloud);
+    expect(merged.status).toBe('abandoned');
+  });
+
+  it('BM-08: 同步進行中切換帳號或登出時，不將舊帳號 sessions 回寫至 localStorage', async () => {
+    resetCloudPracticeAvailability();
+    const repo = new LocalStorageRepository();
+    const userASession = createSession('session-user-a', 'active', Date.now());
+    await repo.savePracticeSession(userASession);
+
+    // Initial getUser returns user-a; later getUser (after upsert) returns user-b (account switched in flight)
+    supabaseMocks.getUser
+      .mockResolvedValueOnce({ data: { user: { id: 'user-a' } } })
+      .mockResolvedValueOnce({ data: { user: { id: 'user-a' } } })
+      .mockResolvedValue({ data: { user: { id: 'user-b' } } });
+
+    const eqMock = vi.fn(async () => ({ data: [], error: null }));
+    const upsertMock = vi.fn(async () => {
+      // Simulate clearUserDataOnSignOut wiping localStorage during account switch
+      localStorage.removeItem('mindspark_practice_sessions');
+      return { error: null };
+    });
+    supabaseMocks.from.mockReturnValue({
+      select: vi.fn(() => ({ eq: eqMock })),
+      upsert: upsertMock,
+    });
+
+    const result = await syncLocalPracticeSessions();
+    expect(result).toEqual({ uploaded: 0, skipped: 0, dirty: 0 });
+    expect(getAllPracticeSessions()).toEqual([]);
+  });
+
+  it('CloudStorageRepository.getPracticeSessions does not resurrect dirty abandoned or completed sessions', async () => {
+    resetCloudPracticeAvailability();
+    const now = Date.now();
+    const localRepo = new LocalStorageRepository();
+    await localRepo.savePracticeSession({
+      ...createSession('sess-abandoned-dirty', 'abandoned', now),
+      dirty: true,
+    });
+    await localRepo.savePracticeSession({
+      ...createSession('sess-completed-dirty', 'completed', now),
+      dirty: true,
+    });
+
+    supabaseMocks.getUser.mockResolvedValue({ data: { user: { id: 'user-1' } } });
+    const orderMock = vi.fn(async () => ({
+      data: [
+        {
+          id: 'sess-abandoned-dirty',
+          user_id: 'user-1',
+          bank_ids: [TEST_BANK_UUID],
+          bank_names: ['Bank A'],
+          bank_question_map: { [TEST_BANK_UUID]: ['q-1', 'q-2'] },
+          chunk_size: 20,
+          question_ids: ['q-1', 'q-2'],
+          chunks: createSession('sess-abandoned-dirty', 'active', now - 1000).chunks,
+          status: 'active',
+          created_at: new Date(now - 2000).toISOString(),
+          updated_at: new Date(now - 1000).toISOString(),
+        },
+        {
+          id: 'sess-completed-dirty',
+          user_id: 'user-1',
+          bank_ids: [TEST_BANK_UUID],
+          bank_names: ['Bank A'],
+          bank_question_map: { [TEST_BANK_UUID]: ['q-1', 'q-2'] },
+          chunk_size: 20,
+          question_ids: ['q-1', 'q-2'],
+          chunks: createSession('sess-completed-dirty', 'active', now - 1000).chunks,
+          status: 'active',
+          created_at: new Date(now - 2000).toISOString(),
+          updated_at: new Date(now - 1000).toISOString(),
+        },
+      ],
+      error: null,
+    }));
+    supabaseMocks.from.mockReturnValue({
+      select: vi.fn(() => ({ eq: vi.fn(() => ({ order: orderMock })) })),
+    });
+
+    const cloudRepo = new CloudStorageRepository();
+    const activeSessions = await cloudRepo.getPracticeSessions();
+    expect(activeSessions).toEqual([]);
+  });
+
+  it('syncLocalPracticeSessions uploads monotonic abandoned status even when cloud updatedAt is newer', async () => {
+    resetCloudPracticeAvailability();
+    const baseTime = 1_700_000_000_000;
+    const localRepo = new LocalStorageRepository();
+    const localSession: ChunkedPracticeSession = {
+      ...createSession('sess-mono-abandoned', 'abandoned', baseTime),
+      chunks: createSession('sess-mono-abandoned', 'active', baseTime).chunks,
+    };
+    await localRepo.savePracticeSession({ ...localSession, dirty: true });
+
+    supabaseMocks.getUser.mockResolvedValue({ data: { user: { id: 'user-1' } } });
+    const upsertMock = vi.fn(async (_row: Record<string, unknown>) => ({ error: null }));
+    const eqMock = vi.fn(async () => ({
+      data: [{
+        id: 'sess-mono-abandoned',
+        user_id: 'user-1',
+        bank_ids: [TEST_BANK_UUID],
+        bank_names: ['Bank A'],
+        bank_question_map: { [TEST_BANK_UUID]: ['q-1', 'q-2'] },
+        chunk_size: 20,
+        question_ids: ['q-1', 'q-2'],
+        chunks: localSession.chunks,
+        status: 'active',
+        created_at: new Date(baseTime - 1000).toISOString(),
+        updated_at: new Date(baseTime + 5000).toISOString(),
+      }],
+      error: null,
+    }));
+    supabaseMocks.from.mockReturnValue({
+      select: vi.fn(() => ({ eq: eqMock })),
+      upsert: upsertMock,
+    });
+
+    const result = await syncLocalPracticeSessions({ expectedUserId: 'user-1' });
+    expect(result.uploaded).toBe(1);
+    expect(upsertMock).toHaveBeenCalledTimes(1);
+    expect(upsertMock.mock.calls[0]?.[0]?.status).toBe('abandoned');
+  });
+
+  it('syncLocalPracticeSessions fetch error path does not write back User A sessions after logout or account switch', async () => {
+    resetCloudPracticeAvailability();
+    const localRepo = new LocalStorageRepository();
+    await localRepo.savePracticeSession(createSession('sess-fetch-err-a', 'active', Date.now()));
+
+    supabaseMocks.getUser
+      .mockResolvedValueOnce({ data: { user: { id: 'user-a' } } })
+      .mockResolvedValueOnce({ data: { user: null } });
+
+    const eqMock = vi.fn(async () => {
+      localStorage.removeItem('mindspark_practice_sessions');
+      return { data: null, error: { code: '500', message: 'transient error' } };
+    });
+    supabaseMocks.from.mockReturnValue({
+      select: vi.fn(() => ({ eq: eqMock })),
+    });
+
+    const result = await syncLocalPracticeSessions({ expectedUserId: 'user-a' });
+    expect(result).toEqual({ uploaded: 0, skipped: 0, dirty: 0 });
+    expect(getAllPracticeSessions()).toEqual([]);
+  });
+
+  it('syncLocalPracticeSessions with expectedUserId blocks upsert under User B when account switches mid-loop', async () => {
+    resetCloudPracticeAvailability();
+    const localRepo = new LocalStorageRepository();
+    await localRepo.savePracticeSession(createSession('sess-fencing-a', 'active', Date.now()));
+
+    supabaseMocks.getUser
+      .mockResolvedValueOnce({ data: { user: { id: 'user-a' } } })
+      .mockResolvedValue({ data: { user: { id: 'user-b' } } });
+
+    const upsertMock = vi.fn(async () => ({ error: null }));
+    const eqMock = vi.fn(async () => ({ data: [], error: null }));
+    supabaseMocks.from.mockReturnValue({
+      select: vi.fn(() => ({ eq: eqMock })),
+      upsert: upsertMock,
+    });
+
+    const result = await syncLocalPracticeSessions({ expectedUserId: 'user-a' });
+    expect(upsertMock).not.toHaveBeenCalled();
+    expect(result.uploaded).toBe(0);
   });
 });

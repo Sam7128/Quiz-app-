@@ -1,4 +1,5 @@
 import { appReducer, initialAppState } from '../../reducers/appReducer';
+import { getGameMode } from '../../services/storage';
 import { BankMetadata } from '../../types';
 
 const createBank = (id: string): BankMetadata => ({
@@ -63,5 +64,16 @@ describe('appReducer', () => {
     });
 
     expect(next.selectedQuizBankIds).toEqual([]);
+  });
+
+  it('falls back to true when mindspark_game_mode is corrupted or non-boolean', () => {
+    localStorage.setItem('mindspark_game_mode', '{bad');
+    expect(() => getGameMode()).not.toThrow();
+    expect(getGameMode()).toBe(true);
+
+    localStorage.setItem('mindspark_game_mode', '123');
+    expect(getGameMode()).toBe(true);
+
+    localStorage.removeItem('mindspark_game_mode');
   });
 });

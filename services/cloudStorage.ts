@@ -1,28 +1,61 @@
 import { supabase } from './supabase';
 import { Question, BankMetadata, SpacedRepetitionItem, SyncLocalToCloudResult } from '../types';
-import { normalizeToUuid } from '../utils/uuid';
+import { normalizeToUuid, isUuid } from '../utils/uuid';
 import {
   STORAGE_KEYS,
   getAllPracticeSessions,
   replaceAllPracticeSessions,
   clearChunkDraft,
   getBanksMeta,
-  saveBanksMeta
+  saveBanksMeta,
+  getSpacedRepetition,
+  getSpacedRepetitionItem,
+  saveSpacedRepetitionMap
 } from './storage';
 import { ensureStableQuestionId, normalizeQuestionForPersistence } from '../utils/questionIdentity';
 import { parseQuestions } from '../utils/typeGuards';
-import { ChunkedPracticeSession, PracticeChunk } from '../types/battleTypes';
+import { ChunkedPracticeSession, PracticeChunk, WriteResult } from '../types/battleTypes';
 
-// Circuit breaker for practice_sessions table missing (graceful degradation)
-let isCloudPracticeAvailable = true;
+// Circuit breaker for practice_sessions table missing (60s TTL half-open recovery)
+const CLOUD_PRACTICE_COOLDOWN_MS = 60_000;
+let cloudPracticeDegradedAt: number | null = null;
 let isSyncingPracticeSessions = false;
+
+const isCloudPracticeAvailableNow = (): boolean => {
+  if (cloudPracticeDegradedAt === null) return true;
+  return Date.now() - cloudPracticeDegradedAt >= CLOUD_PRACTICE_COOLDOWN_MS;
+};
+
+const markCloudPracticeDegraded = (): void => {
+  cloudPracticeDegradedAt = Date.now();
+};
+
+const markCloudPracticeRecovered = (): void => {
+  cloudPracticeDegradedAt = null;
+};
+
+export const resetCloudPracticeAvailability = (): void => {
+  cloudPracticeDegradedAt = null;
+};
 
 const SYNC_LOCK_NAME = 'mindspark_practice_sync';
 const SYNC_LOCK_TIMEOUT_MS = 30_000;
+const SYNC_LOCK_HEARTBEAT_MS = 10_000;
 const FALLBACK_LOCK_KEY = 'mindspark_sync_lock_ts';
 
 const BANKS_SYNC_LOCK_NAME = 'mindspark_banks_sync';
 const BANKS_FALLBACK_LOCK_KEY = 'mindspark_banks_sync_lock_ts';
+
+const parseFallbackLock = (raw: string): { ts: number; ownerId: string } | null => {
+  const colonIndex = raw.indexOf(':');
+  if (colonIndex === -1) {
+    const ts = parseInt(raw, 10);
+    return Number.isNaN(ts) ? null : { ts, ownerId: '' };
+  }
+  const ts = parseInt(raw.slice(0, colonIndex), 10);
+  const ownerId = raw.slice(colonIndex + 1);
+  return Number.isNaN(ts) ? null : { ts, ownerId };
+};
 
 const isAbortError = (err: unknown): boolean => {
   if (!err) return false;
@@ -53,16 +86,17 @@ export const runWithSyncLock = async <T>(
     const raw = localStorage.getItem(fallbackKey);
     const now = Date.now();
     if (raw) {
-      const ts = parseInt(raw, 10);
-      if (!isNaN(ts)) {
-        if (now - ts < SYNC_LOCK_TIMEOUT_MS) {
+      const parsed = parseFallbackLock(raw);
+      if (parsed) {
+        if (now - parsed.ts < SYNC_LOCK_TIMEOUT_MS) {
           throw new Error('Sync lock held');
         }
-        console.warn(`[Sync] Detected expired fallback lock (held for ${now - ts}ms). Overriding lock.`);
+        console.warn(`[Sync] Detected expired fallback lock (held for ${now - parsed.ts}ms). Overriding lock.`);
       }
     }
-    
-    const token = `${now}_${Math.random().toString(36).slice(2)}`;
+
+    const ownerId = `${Math.random().toString(36).slice(2)}_${now.toString(36)}`;
+    const token = `${now}:${ownerId}`;
     localStorage.setItem(fallbackKey, token);
 
     await new Promise((r) => setTimeout(r, 30 + Math.random() * 40));
@@ -70,14 +104,30 @@ export const runWithSyncLock = async <T>(
     if (localStorage.getItem(fallbackKey) !== token) {
       throw new Error('Sync lock held by another tab');
     }
-    
+
+    const heartbeatTimer = setInterval(() => {
+      try {
+        const currentRaw = localStorage.getItem(fallbackKey);
+        if (!currentRaw) return;
+        const currentParsed = parseFallbackLock(currentRaw);
+        if (currentParsed && currentParsed.ownerId === ownerId) {
+          localStorage.setItem(fallbackKey, `${Date.now()}:${ownerId}`);
+        }
+      } catch {
+        // Ignore storage errors during heartbeat renewal
+      }
+    }, SYNC_LOCK_HEARTBEAT_MS);
+
     try {
       return await cb();
     } finally {
-      const current = localStorage.getItem(fallbackKey);
-      // eslint-disable-next-line security/detect-possible-timing-attacks -- tab-local lock token is not secret material.
-      if (current === token) {
-        localStorage.removeItem(fallbackKey);
+      clearInterval(heartbeatTimer);
+      const currentRaw = localStorage.getItem(fallbackKey);
+      if (currentRaw) {
+        const currentParsed = parseFallbackLock(currentRaw);
+        if (currentParsed && currentParsed.ownerId === ownerId) {
+          localStorage.removeItem(fallbackKey);
+        }
       }
     }
   }
@@ -86,14 +136,13 @@ export const runWithSyncLock = async <T>(
 const checkIsTableMissingError = (error: unknown): boolean => {
   if (!error || typeof error !== 'object') return false;
   const errObj = error as Record<string, unknown>;
-  const msg = typeof errObj.message === 'string' ? errObj.message : '';
+  const msg = typeof errObj.message === 'string' ? errObj.message.toLowerCase() : '';
   const code = typeof errObj.code === 'string' ? errObj.code : '';
-  const hint = typeof errObj.hint === 'string' ? errObj.hint : '';
   return (
-    code === 'PGRST205' || 
-    msg.toLowerCase().includes('practice_sessions') && msg.toLowerCase().includes('not found') || 
-    msg.toLowerCase().includes('schema cache') ||
-    hint.toLowerCase().includes('study_sessions')
+    code === 'PGRST205' ||
+    code === '42P01' ||
+    (msg.includes('practice_sessions') && (msg.includes('not found') || msg.includes('does not exist'))) ||
+    msg.includes('schema cache')
   );
 };
 
@@ -269,6 +318,7 @@ export const retryCleanupDirtyBanks = async (): Promise<void> => {
     
     console.info('[CloudStorage] Retrying cleanup for dirty banks:', list);
     const remaining: string[] = [];
+    const processedOrInvalidIds = new Set<string>();
     
     for (const bankId of list) {
       if (typeof bankId !== 'string') continue;
@@ -277,6 +327,7 @@ export const retryCleanupDirtyBanks = async (): Promise<void> => {
         // 快取缺失防護 (D7-001)：若 localQuestionsRaw === null，代表本地快取已被清除，記警告，將該 bankId 移出 dirty list 並 continue，嚴禁執行全量 delete
         if (localQuestionsRaw === null) {
           console.warn(`[CloudStorage] Local cache missing for dirty bank ${bankId}. Removing from dirty list without deleting cloud questions.`);
+          processedOrInvalidIds.add(bankId);
           continue;
         }
 
@@ -361,7 +412,14 @@ export const retryCleanupDirtyBanks = async (): Promise<void> => {
               continue;
             }
           }
-          console.info(`Retry cleanup success for bank ${bankId}`);
+          const latestLocalRaw = localStorage.getItem(STORAGE_KEYS.BANK_PREFIX + bankId);
+          if (latestLocalRaw === localQuestionsRaw || latestLocalRaw === null) {
+            console.info(`Retry cleanup success for bank ${bankId}`);
+            processedOrInvalidIds.add(bankId);
+          } else {
+            console.info(`Retry cleanup completed for bank ${bankId}, but local cache changed during retry; keeping dirty.`);
+            remaining.push(bankId);
+          }
         } else {
           // 本地題庫合法為空陣列 []，執行全量 delete
           const { error: deleteAllError } = await supabase.from('questions').delete().eq('bank_id', bankId);
@@ -370,16 +428,42 @@ export const retryCleanupDirtyBanks = async (): Promise<void> => {
             remaining.push(bankId);
             continue;
           }
-          console.info(`Retry cleanup delete all success for bank ${bankId}`);
+          const latestLocalRaw = localStorage.getItem(STORAGE_KEYS.BANK_PREFIX + bankId);
+          if (latestLocalRaw === localQuestionsRaw || latestLocalRaw === null) {
+            console.info(`Retry cleanup delete all success for bank ${bankId}`);
+            processedOrInvalidIds.add(bankId);
+          } else {
+            console.info(`Retry cleanup delete all completed for bank ${bankId}, but local cache changed during retry; keeping dirty.`);
+            remaining.push(bankId);
+          }
         }
       } catch (bankErr) {
         console.warn(`[CloudStorage] Unexpected error processing dirty bank ${bankId}:`, bankErr);
         remaining.push(bankId);
       }
     }
-    
-    if (remaining.length > 0) {
-      localStorage.setItem('mindspark_dirty_banks', JSON.stringify(remaining));
+
+    const latestRaw = localStorage.getItem('mindspark_dirty_banks');
+    let latestList: string[] = [];
+    if (latestRaw) {
+      try {
+        const parsedLatest: unknown = JSON.parse(latestRaw);
+        if (Array.isArray(parsedLatest)) {
+          latestList = parsedLatest.filter((id): id is string => typeof id === 'string');
+        }
+      } catch {
+        latestList = [];
+      }
+    }
+    const mergedRemaining = Array.from(
+      new Set([
+        ...latestList.filter((id) => !processedOrInvalidIds.has(id)),
+        ...remaining,
+      ])
+    );
+
+    if (mergedRemaining.length > 0) {
+      localStorage.setItem('mindspark_dirty_banks', JSON.stringify(mergedRemaining));
     } else {
       localStorage.removeItem('mindspark_dirty_banks');
     }
@@ -389,9 +473,14 @@ export const retryCleanupDirtyBanks = async (): Promise<void> => {
 };
 
 export const saveCloudQuestions = async (bankId: string, questions: Question[], forceDeleteAll: boolean = false) => {
+  const incomingCount = Array.isArray(questions) ? questions.length : (questions ? 1 : 0);
+  if (incomingCount === 0 && !forceDeleteAll) {
+    console.warn('[CloudStorage] saveCloudQuestions: Attempted to delete all questions without forceDeleteAll flag');
+    throw new Error('Prevented accidental deletion of all questions. Force flag required.');
+  }
+
   addDirtyBank(bankId);
 
-  const incomingCount = Array.isArray(questions) ? questions.length : (questions ? 1 : 0);
   const validQuestions = parseQuestions(questions, 'cloud.saveQuestions');
   if (incomingCount > 0 && validQuestions.length === 0) {
     console.warn(
@@ -427,6 +516,7 @@ export const saveCloudQuestions = async (bankId: string, questions: Question[], 
 
   if (keepIds.length === 0) {
     if (!forceDeleteAll) {
+      removeDirtyBank(bankId);
       console.warn('[CloudStorage] saveCloudQuestions: Attempted to delete all questions without forceDeleteAll flag');
       throw new Error('Prevented accidental deletion of all questions. Force flag required.');
     }
@@ -507,14 +597,32 @@ export const syncLocalToCloud = async (localBanks: BankMetadata[]): Promise<Sync
 
       const chunkPromises = chunk.map(async (bank) => {
         // 1. Create bank in cloud
-        const cloudBankId = await createCloudBank(bank.name, bank.description || 'From local storage');
+        const cloudBankId = await createCloudBank(bank.name, bank.description || 'From local storage', bank.folderId ?? undefined);
         if (!cloudBankId) {
           throw new Error('Failed to create bank in cloud');
         }
         // 2. Get local questions
-        const localQuestions = JSON.parse(localStorage.getItem(STORAGE_KEYS.BANK_PREFIX + bank.id) || '[]');
-        // 3. Save to cloud
-        await saveCloudQuestions(cloudBankId, localQuestions);
+        let localQuestions: Question[] = [];
+        try {
+          const raw = localStorage.getItem(STORAGE_KEYS.BANK_PREFIX + bank.id);
+          const parsed: unknown = raw ? JSON.parse(raw) : [];
+          localQuestions = parseQuestions(parsed, 'cloud.syncLocalToCloud');
+        } catch {
+          localQuestions = [];
+        }
+        // 3. Save to cloud (skip empty banks; cache non-empty failure under cloudBankId for retry)
+        if (localQuestions.length > 0) {
+          try {
+            await saveCloudQuestions(cloudBankId, localQuestions);
+          } catch (saveErr) {
+            try {
+              localStorage.setItem(STORAGE_KEYS.BANK_PREFIX + cloudBankId, JSON.stringify(localQuestions));
+            } catch (cacheErr) {
+              console.warn(`[CloudStorage] Failed to cache questions for dirty bank ${cloudBankId}:`, cacheErr);
+            }
+            throw saveErr;
+          }
+        }
         return { id: bank.id, cloudBankId };
       });
 
@@ -603,12 +711,12 @@ export interface PracticeSyncResult {
 const EMPTY_SYNC_RESULT: PracticeSyncResult = { uploaded: 0, skipped: 0, dirty: 0 };
 
 export const getCloudPracticeSessions = async (): Promise<ChunkedPracticeSession[]> => {
-  if (!isCloudPracticeAvailable) return [];
-
-  const { data: { user } } = await supabase.auth.getUser();
-  if (!user) return [];
+  if (!isCloudPracticeAvailableNow()) return [];
 
   try {
+    const { data: { user } } = await supabase.auth.getUser();
+    if (!user) return [];
+
     const { data, error } = await supabase
       .from('practice_sessions')
       .select('*')
@@ -622,12 +730,13 @@ export const getCloudPracticeSessions = async (): Promise<ChunkedPracticeSession
       }
       console.error('Error fetching cloud practice sessions:', error);
       if (checkIsTableMissingError(error)) {
-        isCloudPracticeAvailable = false;
+        markCloudPracticeDegraded();
         console.warn('Supabase practice_sessions table is missing. Gracefully degrading to local-only mode.');
       }
       return [];
     }
 
+    markCloudPracticeRecovered();
     const rows = (data ?? []) as PracticeSessionRow[];
     return rows.map(fromPracticeSessionRow);
   } catch (err) {
@@ -640,31 +749,51 @@ export const getCloudPracticeSessions = async (): Promise<ChunkedPracticeSession
   }
 };
 
-export const saveCloudPracticeSession = async (session: ChunkedPracticeSession): Promise<void> => {
-  if (!isCloudPracticeAvailable) return;
+export const saveCloudPracticeSession = async (
+  session: ChunkedPracticeSession,
+  options?: { expectedUserId?: string; isCancelled?: () => boolean }
+): Promise<WriteResult> => {
+  if (options?.isCancelled?.()) return 'failed';
+  if (!isCloudPracticeAvailableNow()) return 'degraded';
 
-  const { data: { user } } = await supabase.auth.getUser();
-  if (!user) {
-    throw new Error('未登入，無法儲存分階段練習');
+  const hasValidBankIds = Array.isArray(session.bankIds) && session.bankIds.every((id) => isUuid(id));
+  if (!hasValidBankIds) {
+    console.warn('[CloudStorage] Non-UUID bankIds detected, degrading practice session save to local-only.');
+    return 'degraded';
   }
 
-  const row = toPracticeSessionRow({ ...session, userId: user.id }, user.id);
-  const { error } = await supabase
-    .from('practice_sessions')
-    .upsert(row, { onConflict: 'id' });
-
-  if (error) {
-    if (checkIsTableMissingError(error)) {
-      isCloudPracticeAvailable = false;
-      console.warn('Supabase practice_sessions table is missing during save. Gracefully degrading to local-only mode.');
-      return;
+  try {
+    const { data: { user } } = await supabase.auth.getUser();
+    if (options?.isCancelled?.()) return 'failed';
+    if (!user || (options?.expectedUserId && user.id !== options.expectedUserId)) {
+      return 'failed';
     }
-    throw new Error(`Failed to save cloud practice session: ${error.message}`);
+
+    const row = toPracticeSessionRow({ ...session, userId: user.id }, user.id);
+    const { error } = await supabase
+      .from('practice_sessions')
+      .upsert(row, { onConflict: 'id' });
+
+    if (error) {
+      if (checkIsTableMissingError(error)) {
+        markCloudPracticeDegraded();
+        console.warn('Supabase practice_sessions table is missing during save. Gracefully degrading to local-only mode.');
+        return 'degraded';
+      }
+      console.error('Failed to save cloud practice session:', error);
+      return 'failed';
+    }
+
+    markCloudPracticeRecovered();
+    return 'saved';
+  } catch (err) {
+    console.error('Unexpected error saving cloud practice session:', err);
+    return 'failed';
   }
 };
 
 export const deleteCloudPracticeSession = async (sessionId: string): Promise<void> => {
-  if (!isCloudPracticeAvailable) return;
+  if (!isCloudPracticeAvailableNow()) return;
 
   const { data: { user } } = await supabase.auth.getUser();
   if (!user) return;
@@ -677,16 +806,17 @@ export const deleteCloudPracticeSession = async (sessionId: string): Promise<voi
 
   if (error) {
     if (checkIsTableMissingError(error)) {
-      isCloudPracticeAvailable = false;
+      markCloudPracticeDegraded();
       console.warn('Supabase practice_sessions table is missing during delete. Gracefully degrading to local-only mode.');
       return;
     }
     throw new Error(`Failed to delete cloud practice session: ${error.message}`);
   }
+  markCloudPracticeRecovered();
 };
 
 export const abandonCloudPracticeSession = async (sessionId: string): Promise<void> => {
-  if (!isCloudPracticeAvailable) return;
+  if (!isCloudPracticeAvailableNow()) return;
 
   const { data: { user } } = await supabase.auth.getUser();
   if (!user) return;
@@ -702,12 +832,13 @@ export const abandonCloudPracticeSession = async (sessionId: string): Promise<vo
 
   if (error) {
     if (checkIsTableMissingError(error)) {
-      isCloudPracticeAvailable = false;
+      markCloudPracticeDegraded();
       console.warn('Supabase practice_sessions table is missing during abandon. Gracefully degrading to local-only mode.');
       return;
     }
     throw new Error(`Failed to abandon cloud practice session: ${error.message}`);
   }
+  markCloudPracticeRecovered();
 };
 
 const toValidScore = (s: unknown): number => {
@@ -794,7 +925,7 @@ export const mergeChunkedPracticeSessions = (
   const allCompleted = mergedChunks.length > 0 && mergedChunks.every((c) => c.status === 'completed');
   const mergedStatus = allCompleted
     ? 'completed'
-    : (local.status === 'abandoned' && cloud.status === 'abandoned')
+    : (local.status === 'abandoned' || cloud.status === 'abandoned')
       ? 'abandoned'
       : 'active';
 
@@ -816,8 +947,12 @@ export const mergeChunkedPracticeSessions = (
   };
 };
 
-export const syncLocalPracticeSessions = async (): Promise<PracticeSyncResult> => {
-  if (!isCloudPracticeAvailable) return EMPTY_SYNC_RESULT;
+export const syncLocalPracticeSessions = async (options?: {
+  expectedUserId?: string;
+  isCancelled?: () => boolean;
+}): Promise<PracticeSyncResult> => {
+  if (options?.isCancelled?.()) return EMPTY_SYNC_RESULT;
+  if (!isCloudPracticeAvailableNow()) return EMPTY_SYNC_RESULT;
 
   // 1. 同步並發鎖防護
   if (isSyncingPracticeSessions) {
@@ -829,8 +964,12 @@ export const syncLocalPracticeSessions = async (): Promise<PracticeSyncResult> =
 
   try {
     return await runWithSyncLock(async () => {
+      if (options?.isCancelled?.()) return EMPTY_SYNC_RESULT;
       const { data: { user } } = await supabase.auth.getUser();
       if (!user) return EMPTY_SYNC_RESULT;
+      if (options?.isCancelled?.() || (options?.expectedUserId && user.id !== options.expectedUserId)) {
+        return EMPTY_SYNC_RESULT;
+      }
 
       const localSessions = getAllPracticeSessions();
 
@@ -848,8 +987,13 @@ export const syncLocalPracticeSessions = async (): Promise<PracticeSyncResult> =
 
         console.error('Failed to fetch cloud practice sessions before sync:', error);
         if (checkIsTableMissingError(error)) {
-          isCloudPracticeAvailable = false;
+          markCloudPracticeDegraded();
           console.warn('Supabase practice_sessions table is missing. Gracefully degrading local sync.');
+          return EMPTY_SYNC_RESULT;
+        }
+        if (options?.isCancelled?.()) return EMPTY_SYNC_RESULT;
+        const { data: { user: latestUser } } = await supabase.auth.getUser();
+        if (!latestUser || latestUser.id !== user.id || (options?.expectedUserId && latestUser.id !== options.expectedUserId)) {
           return EMPTY_SYNC_RESULT;
         }
         const dirtySessions = localSessions.map((session) => ({
@@ -861,6 +1005,8 @@ export const syncLocalPracticeSessions = async (): Promise<PracticeSyncResult> =
         replaceAllPracticeSessions(dirtySessions);
         return { uploaded: 0, skipped: 0, dirty: dirtySessions.length };
       }
+
+      markCloudPracticeRecovered();
 
       if (localSessions.length === 0 && (!cloudRows || cloudRows.length === 0)) {
         return EMPTY_SYNC_RESULT;
@@ -875,45 +1021,47 @@ export const syncLocalPracticeSessions = async (): Promise<PracticeSyncResult> =
       let uploaded = 0;
       let skipped = 0;
 
+      const toCleanPracticeSession = (
+        session: ChunkedPracticeSession,
+        ownerUserId: string
+      ): ChunkedPracticeSession => ({
+        ...session,
+        userId: ownerUserId,
+        dirty: false,
+        retryCount: 0,
+        lastSyncError: undefined,
+      });
+
+      const toDirtyPracticeSession = (
+        session: ChunkedPracticeSession,
+        ownerUserId: string,
+        writeResult: WriteResult
+      ): ChunkedPracticeSession => ({
+        ...session,
+        userId: ownerUserId,
+        dirty: true,
+        retryCount: writeResult === 'failed' ? (session.retryCount ?? 0) + 1 : (session.retryCount ?? 0),
+        lastSyncError: writeResult === 'degraded' ? 'cloud degraded' : 'cloud save failed',
+      });
+
       // 處理本地的 sessions，並跟雲端做對比
       for (const localSession of localSessions) {
+        if (options?.isCancelled?.()) return EMPTY_SYNC_RESULT;
         const cloudSession = cloudMap.get(localSession.id);
         const now = Date.now();
 
         if (!cloudSession) {
-          try {
-            await saveCloudPracticeSession({ ...localSession, userId: user.id, dirty: false, retryCount: 0, lastSyncError: undefined });
+          const cleanSession = toCleanPracticeSession(localSession, user.id);
+          const writeResult = await saveCloudPracticeSession(cleanSession, {
+            expectedUserId: user.id,
+            isCancelled: options?.isCancelled,
+          });
+          if (options?.isCancelled?.()) return EMPTY_SYNC_RESULT;
+          if (writeResult === 'saved') {
             uploaded += 1;
-            updatedLocalSessions.push({
-              ...localSession,
-              userId: user.id,
-              dirty: false,
-              retryCount: 0,
-              lastSyncError: undefined
-            });
-          } catch (syncError) {
-            if (isAbortError(syncError)) {
-              console.info('Save cloud practice session aborted gracefully during sync.');
-              const dirtySession: ChunkedPracticeSession = {
-                ...localSession,
-                userId: user.id,
-                dirty: true,
-                retryCount: localSession.retryCount ?? 0,
-                lastSyncError: 'Aborted',
-              };
-              updatedLocalSessions.push(dirtySession);
-              dirtySessions.push(dirtySession);
-              continue;
-            }
-
-            const message = syncError instanceof Error ? syncError.message : 'unknown sync error';
-            const dirtySession: ChunkedPracticeSession = {
-              ...localSession,
-              userId: user.id,
-              dirty: true,
-              retryCount: (localSession.retryCount ?? 0) + 1,
-              lastSyncError: message,
-            };
+            updatedLocalSessions.push(cleanSession);
+          } else {
+            const dirtySession = toDirtyPracticeSession(localSession, user.id, writeResult);
             dirtySessions.push(dirtySession);
             updatedLocalSessions.push(dirtySession);
           }
@@ -952,9 +1100,10 @@ export const syncLocalPracticeSessions = async (): Promise<PracticeSyncResult> =
           const cc = cloudSession.chunks[mc.index];
           return mc.status === 'in_progress' && cc?.status !== 'in_progress' && cc?.status !== 'completed';
         });
+        const hasStatusTransition = mergedSession.status !== cloudSession.status;
 
         let shouldUploadToCloud = false;
-        if (hasNewCompletedChunk || hasBetterChunkScore || hasLocalProgress) {
+        if (hasNewCompletedChunk || hasBetterChunkScore || hasLocalProgress || hasStatusTransition) {
           shouldUploadToCloud = true;
         } else if (localCompletedCount > cloudCompletedCount) {
           shouldUploadToCloud = true;
@@ -977,39 +1126,17 @@ export const syncLocalPracticeSessions = async (): Promise<PracticeSyncResult> =
           continue;
         }
 
-        try {
-          await saveCloudPracticeSession({ ...mergedSession, userId: user.id, dirty: false, retryCount: 0, lastSyncError: undefined });
+        const cleanMergedSession = toCleanPracticeSession(mergedSession, user.id);
+        const writeResult = await saveCloudPracticeSession(cleanMergedSession, {
+          expectedUserId: user.id,
+          isCancelled: options?.isCancelled,
+        });
+        if (options?.isCancelled?.()) return EMPTY_SYNC_RESULT;
+        if (writeResult === 'saved') {
           uploaded += 1;
-          updatedLocalSessions.push({
-            ...mergedSession,
-            userId: user.id,
-            dirty: false,
-            retryCount: 0,
-            lastSyncError: undefined
-          });
-        } catch (syncError) {
-          if (isAbortError(syncError)) {
-            console.info('Save cloud practice session aborted gracefully during sync.');
-            const dirtySession: ChunkedPracticeSession = {
-              ...mergedSession,
-              userId: user.id,
-              dirty: true,
-              retryCount: mergedSession.retryCount ?? 0,
-              lastSyncError: 'Aborted',
-            };
-            updatedLocalSessions.push(dirtySession);
-            dirtySessions.push(dirtySession);
-            continue;
-          }
-
-          const message = syncError instanceof Error ? syncError.message : 'unknown sync error';
-          const dirtySession: ChunkedPracticeSession = {
-            ...mergedSession,
-            userId: user.id,
-            dirty: true,
-            retryCount: (mergedSession.retryCount ?? 0) + 1,
-            lastSyncError: message,
-          };
+          updatedLocalSessions.push(cleanMergedSession);
+        } else {
+          const dirtySession = toDirtyPracticeSession(mergedSession, user.id, writeResult);
           dirtySessions.push(dirtySession);
           updatedLocalSessions.push(dirtySession);
         }
@@ -1026,7 +1153,41 @@ export const syncLocalPracticeSessions = async (): Promise<PracticeSyncResult> =
         }
       }
 
-      replaceAllPracticeSessions(updatedLocalSessions);
+      // Re-check authenticated user before writing back to localStorage to prevent cross-account leak
+      if (options?.isCancelled?.()) {
+        return EMPTY_SYNC_RESULT;
+      }
+      const { data: { user: latestUser } } = await supabase.auth.getUser();
+      if (!latestUser || latestUser.id !== user.id || (options?.expectedUserId && latestUser.id !== options.expectedUserId)) {
+        return EMPTY_SYNC_RESULT;
+      }
+
+      // Re-read latest localStorage before writeback to avoid clobbering concurrent local writes
+      const originalLocalUpdatedAtMap = new Map<string, number>(
+        localSessions.map((s) => [s.id, s.updatedAt])
+      );
+      const latestLocalSessions = getAllPracticeSessions();
+      const syncedMap = new Map<string, ChunkedPracticeSession>(
+        updatedLocalSessions.map((s) => [s.id, s])
+      );
+      const finalLocalSessions: ChunkedPracticeSession[] = [];
+      for (const latest of latestLocalSessions) {
+        const synced = syncedMap.get(latest.id);
+        const originalUpdatedAt = originalLocalUpdatedAtMap.get(latest.id);
+        if (!synced) {
+          finalLocalSessions.push(latest);
+        } else if (originalUpdatedAt === undefined || latest.updatedAt > originalUpdatedAt) {
+          finalLocalSessions.push(latest);
+        } else {
+          finalLocalSessions.push(synced);
+        }
+        syncedMap.delete(latest.id);
+      }
+      for (const remaining of syncedMap.values()) {
+        finalLocalSessions.push(remaining);
+      }
+
+      replaceAllPracticeSessions(finalLocalSessions);
       return { uploaded, skipped, dirty: dirtySessions.length };
     });
   } catch (err) {
@@ -1050,53 +1211,234 @@ export const syncLocalPracticeSessions = async (): Promise<PracticeSyncResult> =
  * Spaced Repetition Cloud Storage
  */
 
-export const getCloudSpacedRepetition = async (): Promise<SpacedRepetitionItem[]> => {
-  const { data: { user } } = await supabase.auth.getUser();
-  if (!user) return [];
-
-  const { data, error } = await supabase
-    .from('question_progress')
-    .select('*')
-    .eq('user_id', user.id);
-
-  if (error) {
-    console.error('Error fetching spaced repetition data:', error);
+const getDirtySpacedRepetitionIds = (): string[] => {
+  try {
+    const raw = localStorage.getItem(STORAGE_KEYS.DIRTY_SR);
+    if (!raw) return [];
+    const parsed: unknown = JSON.parse(raw);
+    return Array.isArray(parsed)
+      ? parsed.filter((id): id is string => typeof id === 'string' && id.trim().length > 0)
+      : [];
+  } catch {
     return [];
   }
-
-  return data.map(item => ({
-    questionId: item.question_id,
-    easinessFactor: Number(item.easiness_factor),
-    interval: item.interval,
-    repetitions: item.repetitions,
-    nextReviewDate: item.next_review_date,
-    lastReviewDate: item.last_review_date || undefined
-  }));
 };
 
-export const saveCloudSpacedRepetition = async (item: SpacedRepetitionItem): Promise<boolean> => {
-  const { data: { user } } = await supabase.auth.getUser();
-  if (!user) return false;
+const saveDirtySpacedRepetitionIds = (ids: string[]): void => {
+  try {
+    if (ids.length === 0) {
+      localStorage.removeItem(STORAGE_KEYS.DIRTY_SR);
+    } else {
+      localStorage.setItem(STORAGE_KEYS.DIRTY_SR, JSON.stringify(Array.from(new Set(ids))));
+    }
+  } catch (e) {
+    console.warn('[CloudStorage] Failed to persist dirty SR queue:', e);
+  }
+};
 
-  const { error } = await supabase
-    .from('question_progress')
-    .upsert({
-      user_id: user.id,
-      question_id: item.questionId,
-      easiness_factor: item.easinessFactor,
+const addDirtySpacedRepetitionId = (questionId: string): void => {
+  if (!questionId.trim()) return;
+  const current = getDirtySpacedRepetitionIds();
+  if (!current.includes(questionId)) {
+    saveDirtySpacedRepetitionIds([...current, questionId]);
+  }
+};
+
+const removeDirtySpacedRepetitionIds = (questionIds: string[]): void => {
+  if (questionIds.length === 0) return;
+  const removeSet = new Set(questionIds);
+  const next = getDirtySpacedRepetitionIds().filter((id) => !removeSet.has(id));
+  saveDirtySpacedRepetitionIds(next);
+};
+
+export const getCloudSpacedRepetition = async (): Promise<SpacedRepetitionItem[]> => {
+  try {
+    const { data: { user } } = await supabase.auth.getUser();
+    if (!user) return [];
+
+    const { data, error } = await supabase
+      .from('question_progress')
+      .select('*')
+      .eq('user_id', user.id);
+
+    if (error || !Array.isArray(data)) {
+      if (error) console.error('Error fetching spaced repetition data:', error);
+      return [];
+    }
+
+    return data.map(item => ({
+      questionId: item.question_id,
+      easinessFactor: Number(item.easiness_factor),
       interval: item.interval,
       repetitions: item.repetitions,
-      next_review_date: item.nextReviewDate,
-      last_review_date: item.lastReviewDate || null
-    }, {
-      onConflict: 'user_id,question_id'
-    });
+      nextReviewDate: item.next_review_date,
+      lastReviewDate: item.last_review_date || undefined
+    }));
+  } catch (e) {
+    console.error('Exception fetching spaced repetition data:', e);
+    return [];
+  }
+};
 
-  if (error) {
-    console.error('Error saving spaced repetition data:', error);
+const hasSpacedRepetitionAdvanced = (latestLocal: SpacedRepetitionItem | null, uploadedItem: SpacedRepetitionItem): boolean => {
+  if (!latestLocal) return false;
+  const latestLast = latestLocal.lastReviewDate ?? 0;
+  const uploadedLast = uploadedItem.lastReviewDate ?? 0;
+  return latestLast > uploadedLast || (latestLast === uploadedLast && latestLocal.repetitions > uploadedItem.repetitions);
+};
+
+export const saveCloudSpacedRepetition = async (
+  item: SpacedRepetitionItem,
+  options?: { expectedUserId?: string; isCancelled?: () => boolean }
+): Promise<boolean> => {
+  let hasUser = false;
+  try {
+    if (options?.isCancelled?.()) return false;
+    const { data: { user } } = await supabase.auth.getUser();
+    if (options?.isCancelled?.()) return false;
+    if (!user || (options?.expectedUserId && user.id !== options.expectedUserId)) return false;
+    hasUser = true;
+
+    const { error } = await supabase
+      .from('question_progress')
+      .upsert({
+        user_id: user.id,
+        question_id: item.questionId,
+        easiness_factor: item.easinessFactor,
+        interval: item.interval,
+        repetitions: item.repetitions,
+        next_review_date: item.nextReviewDate,
+        last_review_date: item.lastReviewDate || null
+      }, {
+        onConflict: 'user_id,question_id'
+      });
+
+    if (error) {
+      console.error('Error saving spaced repetition data:', error);
+      addDirtySpacedRepetitionId(item.questionId);
+      return false;
+    }
+
+    const latestLocal = getSpacedRepetitionItem(item.questionId);
+    if (!hasSpacedRepetitionAdvanced(latestLocal, item)) {
+      removeDirtySpacedRepetitionIds([item.questionId]);
+    }
+    return true;
+  } catch (e) {
+    console.error('Exception saving spaced repetition data:', e);
+    if (hasUser) {
+      addDirtySpacedRepetitionId(item.questionId);
+    }
     return false;
   }
-  return true;
+};
+
+export const hydrateCloudSpacedRepetition = async (options?: {
+  expectedUserId?: string;
+  isCancelled?: () => boolean;
+}): Promise<number> => {
+  try {
+    if (options?.isCancelled?.()) return 0;
+
+    const { data: { user } } = await supabase.auth.getUser();
+    if (!user) return 0;
+    if (options?.expectedUserId && user.id !== options.expectedUserId) return 0;
+    if (options?.isCancelled?.()) return 0;
+
+    const cloudItems = await getCloudSpacedRepetition();
+    if (options?.isCancelled?.()) return 0;
+
+    const { data: { user: currentUser } } = await supabase.auth.getUser();
+    if (!currentUser) return 0;
+    if (options?.expectedUserId && currentUser.id !== options.expectedUserId) return 0;
+    if (currentUser.id !== user.id) return 0;
+
+    if (cloudItems.length === 0) return 0;
+
+    const localMap = getSpacedRepetition();
+    const mergedMap: Record<string, SpacedRepetitionItem> = { ...localMap };
+    let mergedCount = 0;
+
+    for (const cloudItem of cloudItems) {
+      const localItem = mergedMap[cloudItem.questionId];
+      if (!localItem) {
+        mergedMap[cloudItem.questionId] = cloudItem;
+        mergedCount += 1;
+        continue;
+      }
+
+      const localLast = localItem.lastReviewDate ?? 0;
+      const cloudLast = cloudItem.lastReviewDate ?? 0;
+      if (
+        cloudLast > localLast ||
+        (cloudLast === localLast && cloudItem.repetitions > localItem.repetitions)
+      ) {
+        mergedMap[cloudItem.questionId] = cloudItem;
+        mergedCount += 1;
+      }
+    }
+
+    if (mergedCount > 0) {
+      saveSpacedRepetitionMap(mergedMap);
+    }
+    return mergedCount;
+  } catch (e) {
+    console.warn('[CloudStorage] Failed to hydrate cloud spaced repetition:', e);
+    return 0;
+  }
+};
+
+export const retryDirtySpacedRepetition = async (options?: {
+  expectedUserId?: string;
+  isCancelled?: () => boolean;
+}): Promise<number> => {
+  try {
+    const dirtyIds = getDirtySpacedRepetitionIds();
+    if (dirtyIds.length === 0) return 0;
+    if (options?.isCancelled?.()) return 0;
+
+    const { data: { user } } = await supabase.auth.getUser();
+    if (!user) return 0;
+    if (options?.expectedUserId && user.id !== options.expectedUserId) return 0;
+
+    const expectedUserId = options?.expectedUserId ?? user.id;
+    const localMap = getSpacedRepetition();
+    let uploaded = 0;
+    const resolvedIds: string[] = [];
+
+    for (const questionId of dirtyIds) {
+      if (options?.isCancelled?.()) break;
+
+      const item = localMap[questionId];
+      if (!item) {
+        resolvedIds.push(questionId);
+        continue;
+      }
+
+      const ok = await saveCloudSpacedRepetition(item, {
+        expectedUserId,
+        isCancelled: options?.isCancelled,
+      });
+      if (ok) {
+        uploaded += 1;
+        const latestLocal = getSpacedRepetitionItem(questionId);
+        if (!hasSpacedRepetitionAdvanced(latestLocal, item)) {
+          resolvedIds.push(questionId);
+        }
+      }
+    }
+
+    if (resolvedIds.length > 0 && !options?.isCancelled?.()) {
+      const { data: { user: currentUser } } = await supabase.auth.getUser();
+      if (currentUser && currentUser.id === user.id && (!options?.expectedUserId || currentUser.id === options.expectedUserId)) {
+        removeDirtySpacedRepetitionIds(resolvedIds);
+      }
+    }
+    return uploaded;
+  } catch (e) {
+    console.warn('[CloudStorage] Failed to retry dirty spaced repetition:', e);
+    return 0;
+  }
 };
 
 export const deleteCloudSpacedRepetition = async (questionId: string): Promise<boolean> => {

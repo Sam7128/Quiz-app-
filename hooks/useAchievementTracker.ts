@@ -46,6 +46,7 @@ export const useAchievementTracker = (): UseAchievementTrackerReturn => {
       await Promise.all(achievementsToUnlock.map(id => repository.unlockAchievement(id)));
     } catch (error) {
       console.error('Error tracking achievements:', error);
+      throw error instanceof Error ? error : new Error(String(error));
     }
   }, [repository]);
 

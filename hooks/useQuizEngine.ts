@@ -1,9 +1,20 @@
 import { Dispatch, SetStateAction, useCallback, useEffect, useRef, useState } from 'react';
 import { AppView, BankMetadata, MistakeLog, Question, QuizMode, QuizState } from '../types';
 import { createSpacedRepetitionItem, getDueQuestions, updateSpacedRepetition } from '../services/spacedRepetition';
-import { clearQuizSession, getQuizSession, saveQuizSession, STORAGE_KEYS } from '../services/storage';
+import { clearQuizSession, getQuizSession, saveQuizSession } from '../services/storage';
+import { getSharedBattlePersistence } from '../services/battle/battlePersistence';
 import { IStorageRepository } from '../services/repository';
 import { ChunkMeta, MistakeDetail, RecentMistakeSession, SavedQuizProgress } from '../types/battleTypes';
+
+const clearSharedBattleV2 = async (): Promise<void> => {
+  let storage: Storage | null = null;
+  try {
+    storage = typeof window !== 'undefined' ? window.localStorage : null;
+  } catch {
+    storage = null;
+  }
+  await getSharedBattlePersistence(storage).clearV2();
+};
 
 const shuffleArray = <T,>(array: T[]): T[] => {
   const newArray = [...array];
@@ -12,6 +23,11 @@ const shuffleArray = <T,>(array: T[]): T[] => {
     [newArray[i], newArray[j]] = [newArray[j], newArray[i]];
   }
   return newArray;
+};
+
+const toBoundedInt = (value: unknown, min: number, max: number, fallback: number): number => {
+  if (typeof value !== 'number' || !Number.isFinite(value)) return fallback;
+  return Math.min(Math.max(Math.floor(value), min), max);
 };
 
 interface UseQuizEngineOptions {
@@ -28,6 +44,7 @@ interface UseQuizEngineOptions {
     currentQuestionIndex: number;
     score: number;
     wrongQuestionIds: string[];
+    userAnswerMap?: Record<string, string | string[]>;
   }) => void;
   trackQuizCompletion?: (data: { score: number; totalQuestions: number }) => Promise<void>;
 }
@@ -63,47 +80,87 @@ export const useQuizEngine = ({
   const [showResumePrompt, setShowResumePrompt] = useState(false);
   const [pendingSession, setPendingSession] = useState<SavedQuizProgress | null>(null);
   const lastChunkCompletionRef = useRef<string | null>(null);
+  const lastAutoSettledSessionIdRef = useRef<string | null>(null);
   const lastAnsweredQuestionIndexRef = useRef<number | null>(null);
   const isProcessingRef = useRef(false);
-  const isSettlingRef = useRef(false);
-  const isSettledRef = useRef(false);
+  const [quizSessionId, setQuizSessionId] = useState<string>(() => crypto.randomUUID());
+  const quizSessionIdRef = useRef<string>(quizSessionId);
+  const statsSettledSessionIdsRef = useRef<Set<string>>(new Set());
+  const achievementsSettledSessionIdsRef = useRef<Set<string>>(new Set());
+  const inFlightSettlementRef = useRef<{ sessionId: string; promise: Promise<boolean> } | null>(null);
+  const requestTicketRef = useRef(0);
+  const accumulatedMsRef = useRef(0);
+  const isExitingRef = useRef(false);
+  const inFlightExitRef = useRef<Promise<boolean> | null>(null);
+
+  const updateQuizSessionId = useCallback((nextId: string) => {
+    quizSessionIdRef.current = nextId;
+    setQuizSessionId(nextId);
+  }, []);
 
   const settleCurrentSession = useCallback(async (reason: string = 'finish'): Promise<boolean> => {
     if (!sessionStartTime) return false;
-    if (isSettlingRef.current) return false;
-    if (isSettledRef.current) return true;
+    const currentSessionId = quizSessionIdRef.current;
 
-    isSettlingRef.current = true;
-    try {
-      const durationSeconds = Math.max(1, Math.round((Date.now() - sessionStartTime) / 1000));
-      const answeredCount = quizState.isFinished
-        ? quizState.totalQuestions
-        : (quizState.score + quizState.wrongQuestionIds.length);
-      const correctCount = quizState.score;
+    if (inFlightSettlementRef.current && inFlightSettlementRef.current.sessionId === currentSessionId) {
+      return inFlightSettlementRef.current.promise;
+    }
+
+    const answeredCount = quizState.isFinished
+      ? quizState.totalQuestions
+      : (quizState.score + quizState.wrongQuestionIds.length);
+    const correctCount = quizState.score;
+
+    const alreadyStatsSettled = statsSettledSessionIdsRef.current.has(currentSessionId);
+    const needsAchievements = answeredCount > 0 && Boolean(trackQuizCompletion);
+    const alreadyAchievementsSettled = !needsAchievements || achievementsSettledSessionIdsRef.current.has(currentSessionId);
+
+    if (alreadyStatsSettled && alreadyAchievementsSettled) {
+      return true;
+    }
+
+    const settlementPromise = (async (): Promise<boolean> => {
+      const elapsedMs = accumulatedMsRef.current + Math.max(0, Date.now() - sessionStartTime);
+      const durationSeconds = Math.max(1, Math.round(elapsedMs / 1000));
 
       // Quiz touch filter: If 0 questions answered and duration < 5 seconds, skip recording safely
       if (answeredCount === 0 && durationSeconds < 5) {
-        isSettledRef.current = true;
+        statsSettledSessionIdsRef.current.add(currentSessionId);
+        achievementsSettledSessionIdsRef.current.add(currentSessionId);
         return true;
       }
 
-      // Record study session and track quiz completion with fault isolation
+      // Record study session and track quiz completion with two-phase idempotency
       try {
-        await repository.recordStudySession(answeredCount, correctCount, durationSeconds, 'quiz');
-        if (answeredCount > 0 && trackQuizCompletion) {
-          await trackQuizCompletion({ score: correctCount, totalQuestions: answeredCount });
+        if (!statsSettledSessionIdsRef.current.has(currentSessionId)) {
+          await repository.recordStudySession(answeredCount, correctCount, durationSeconds, 'quiz');
+          statsSettledSessionIdsRef.current.add(currentSessionId);
         }
-        // ✅ C-01: 僅在持久化真正成功後標記為已結算
-        isSettledRef.current = true;
+        if (answeredCount > 0 && trackQuizCompletion && !achievementsSettledSessionIdsRef.current.has(currentSessionId)) {
+          await trackQuizCompletion({ score: correctCount, totalQuestions: answeredCount });
+          achievementsSettledSessionIdsRef.current.add(currentSessionId);
+        }
+        if (answeredCount > 0) {
+          try {
+            await repository.updateStreak();
+          } catch (streakErr) {
+            console.warn(`[QuizEngine] settleCurrentSession (${reason}) updateStreak error (fault-isolated):`, streakErr);
+          }
+        }
         return true;
       } catch (storageErr) {
         console.warn(`[QuizEngine] settleCurrentSession (${reason}) storage error (fault-isolated):`, storageErr);
-        // ✅ C-01: 失敗時保持 isSettledRef.current = false，保留重試能力
-        isSettledRef.current = false;
         return false;
       }
+    })();
+
+    inFlightSettlementRef.current = { sessionId: currentSessionId, promise: settlementPromise };
+    try {
+      return await settlementPromise;
     } finally {
-      isSettlingRef.current = false;
+      if (inFlightSettlementRef.current?.promise === settlementPromise) {
+        inFlightSettlementRef.current = null;
+      }
     }
   }, [quizState.isFinished, quizState.score, quizState.totalQuestions, quizState.wrongQuestionIds.length, repository, sessionStartTime, trackQuizCompletion]);
 
@@ -120,11 +177,15 @@ export const useQuizEngine = ({
         wrongQuestionIds: quizState.wrongQuestionIds,
         savedAt: Date.now(),
         mode: quizState.mode,
+        sessionId: quizSessionId,
+        startedAt: sessionStartTime ?? undefined,
+        accumulatedMs: accumulatedMsRef.current + (sessionStartTime ? Math.max(0, Date.now() - sessionStartTime) : 0),
+        userAnswerMap: quizState.userAnswerMap,
       });
     } else if (quizState.isFinished) {
       clearQuizSession();
     }
-  }, [quizState, sessionBankIds]);
+  }, [quizSessionId, quizState, sessionBankIds, sessionStartTime]);
 
   useEffect(() => {
     if (
@@ -137,6 +198,9 @@ export const useQuizEngine = ({
         currentQuestionIndex: quizState.currentQuestionIndex,
         score: quizState.score,
         wrongQuestionIds: quizState.wrongQuestionIds,
+        ...(quizState.userAnswerMap && Object.keys(quizState.userAnswerMap).length > 0
+          ? { userAnswerMap: quizState.userAnswerMap }
+          : {}),
       });
     }
   }, [onChunkDraftUpdate, quizState]);
@@ -165,11 +229,26 @@ export const useQuizEngine = ({
     })();
   }, [onChunkComplete, quizState, settleCurrentSession, toast]);
 
+  useEffect(() => {
+    if (quizState.mode === 'chunked' || !quizState.isFinished || !sessionStartTime) return;
+    const currentSessionId = quizSessionIdRef.current;
+    if (lastAutoSettledSessionIdRef.current === currentSessionId) return;
+    lastAutoSettledSessionIdRef.current = currentSessionId;
+
+    void (async () => {
+      const settled = await settleCurrentSession('auto_finish');
+      if (!settled) {
+        toast?.warning?.('學習統計儲存失敗，請點擊「返回主頁」或「再試一次」補結算');
+      }
+    })();
+  }, [quizState.isFinished, quizState.mode, sessionStartTime, settleCurrentSession, toast]);
+
   const restoreSession = useCallback(async (session: SavedQuizProgress) => {
+    const ticket = ++requestTicketRef.current;
     try {
-      setSessionBankIds(session.bankIds);
       const poolPromises = session.bankIds.map(id => repository.getQuestions(id));
       const pools = await Promise.all(poolPromises);
+      if (requestTicketRef.current !== ticket) return;
       const allQuestions = pools.flat();
 
       const restoredQuestions = session.questionIds
@@ -177,31 +256,54 @@ export const useQuizEngine = ({
         .filter((q): q is Question => !!q);
 
       if (restoredQuestions.length > 0) {
+        setSessionBankIds(session.bankIds);
+        const maxIndex = Math.max(restoredQuestions.length - 1, 0);
+        const safeIndex = toBoundedInt(session.currentIndex, 0, maxIndex, 0);
+        const safeScore = toBoundedInt(session.score, 0, restoredQuestions.length, 0);
+        const restoredIdSet = new Set(restoredQuestions.map(q => String(q.id)));
+        const safeWrongIds = Array.isArray(session.wrongQuestionIds)
+          ? session.wrongQuestionIds.filter(id => restoredIdSet.has(id))
+          : [];
+        const restoredAnswerMap = session.userAnswerMap ?? {};
+        const restoredAccumulatedMs =
+          typeof session.accumulatedMs === 'number' && Number.isFinite(session.accumulatedMs)
+            ? Math.max(0, session.accumulatedMs)
+            : typeof session.startedAt === 'number' && Number.isFinite(session.startedAt)
+              ? Math.max(0, session.savedAt - session.startedAt)
+              : 0;
+
         setQuizState({
-          currentQuestionIndex: session.currentIndex,
-          score: session.score,
+          currentQuestionIndex: safeIndex,
+          score: safeScore,
           totalQuestions: restoredQuestions.length,
           isFinished: false,
           activeQuestions: restoredQuestions,
           mode: session.mode ?? 'random',
-          wrongQuestionIds: session.wrongQuestionIds,
-          userAnswerMap: {}
+          wrongQuestionIds: safeWrongIds,
+          userAnswerMap: restoredAnswerMap
         });
+        accumulatedMsRef.current = restoredAccumulatedMs;
+        isExitingRef.current = false;
         lastAnsweredQuestionIndexRef.current = null;
         isProcessingRef.current = false;
-        isSettlingRef.current = false;
-        isSettledRef.current = false;
+        lastAutoSettledSessionIdRef.current = null;
+        updateQuizSessionId(session.sessionId ?? crypto.randomUUID());
         setSessionStartTime(Date.now());
         onViewChange('quiz');
+      } else {
+        clearQuizSession();
       }
     } catch (e) {
+      if (requestTicketRef.current !== ticket) return;
       console.error("Failed to restore session", e);
       clearQuizSession();
     } finally {
-      setShowResumePrompt(false);
-      setPendingSession(null);
+      if (requestTicketRef.current === ticket) {
+        setShowResumePrompt(false);
+        setPendingSession(null);
+      }
     }
-  }, [onViewChange, repository]);
+  }, [onViewChange, repository, updateQuizSessionId]);
 
   useEffect(() => {
     if (loading) return;
@@ -224,24 +326,33 @@ export const useQuizEngine = ({
     specificIds?: string[],
     overrideBankIds?: string[],
     chunkMeta?: ChunkMeta,
-    draftState?: { currentQuestionIndex: number; score: number; wrongQuestionIds: string[] }
+    draftState?: {
+      currentQuestionIndex: number;
+      score: number;
+      wrongQuestionIds: string[];
+      userAnswerMap?: Record<string, string | string[]>;
+    }
   ) => {
     if (mode === 'chunked' && !chunkMeta) {
       throw new Error('chunked 模式必須提供 chunkMeta');
     }
 
+    const ticket = ++requestTicketRef.current;
     let pool: Question[] = [];
 
     if (mode === 'spaced_due') {
       const allBanks = await repository.getBanks();
+      if (requestTicketRef.current !== ticket) return;
       const allBankIds = allBanks.map(b => b.id);
-      setSessionBankIds(allBankIds);
 
       const questionPromises = allBankIds.map(id => repository.getQuestions(id));
       const questionArrays = await Promise.all(questionPromises);
+      if (requestTicketRef.current !== ticket) return;
       const allSelectedQuestions = questionArrays.flat();
 
       const srData = await repository.getSpacedRepetition();
+      if (requestTicketRef.current !== ticket) return;
+      setSessionBankIds(allBankIds);
       const allSrItems = Array.isArray(srData) ? srData : Object.values(srData);
       const dueItems = getDueQuestions(allSrItems);
 
@@ -262,9 +373,10 @@ export const useQuizEngine = ({
         ? overrideBankIds
         : selectedQuizBankIds;
 
-      setSessionBankIds(effectiveBankIds);
       const questionPromises = effectiveBankIds.map(id => repository.getQuestions(id));
       const questionArrays = await Promise.all(questionPromises);
+      if (requestTicketRef.current !== ticket) return;
+      setSessionBankIds(effectiveBankIds);
       const allSelectedQuestions = questionArrays.flat();
 
       if (mode === 'mistake') {
@@ -290,34 +402,45 @@ export const useQuizEngine = ({
       ? (count ? pool.slice(0, count) : pool)
       : shuffleArray(pool).slice(0, count);
 
-    const initialIndex = draftState?.currentQuestionIndex ?? 0;
-    const safeIndex = Math.min(Math.max(initialIndex, 0), Math.max(finalQuestions.length - 1, 0));
-    const initialScore = draftState?.score ?? 0;
-    const initialWrong = draftState?.wrongQuestionIds ?? [];
+    const maxIndex = Math.max(finalQuestions.length - 1, 0);
+    const safeIndex = toBoundedInt(draftState?.currentQuestionIndex, 0, maxIndex, 0);
+    const safeScore = toBoundedInt(draftState?.score, 0, finalQuestions.length, 0);
+    const validFinalIdSet = new Set(finalQuestions.map(q => String(q.id)));
+    const safeWrong = Array.isArray(draftState?.wrongQuestionIds)
+      ? draftState.wrongQuestionIds.filter(id => validFinalIdSet.has(id))
+      : [];
+
+    if (!(mode === 'chunked' && Boolean(draftState))) {
+      await clearSharedBattleV2();
+      if (requestTicketRef.current !== ticket) return;
+    }
 
     setQuizState({
       currentQuestionIndex: safeIndex,
-      score: initialScore,
+      score: safeScore,
       totalQuestions: finalQuestions.length,
       isFinished: false,
       activeQuestions: finalQuestions,
       mode: mode,
-      wrongQuestionIds: initialWrong,
+      wrongQuestionIds: safeWrong,
       chunkMeta,
-      userAnswerMap: {},
+      userAnswerMap: draftState?.userAnswerMap ?? {},
     });
+    accumulatedMsRef.current = 0;
+    isExitingRef.current = false;
     lastChunkCompletionRef.current = null;
+    lastAutoSettledSessionIdRef.current = null;
     lastAnsweredQuestionIndexRef.current = null;
     isProcessingRef.current = false;
-    isSettlingRef.current = false;
-    isSettledRef.current = false;
+    const nextSessionId = (mode === 'chunked' && chunkMeta?.sessionId)
+      ? `${chunkMeta.sessionId}:${chunkMeta.chunkIndex}`
+      : crypto.randomUUID();
+    updateQuizSessionId(nextSessionId);
     setSessionStartTime(Date.now());
     setCurrentSessionMistakes([]);
 
-    localStorage.removeItem(STORAGE_KEYS.BATTLE_STATE);
-
     onViewChange(mode === 'mistake' ? 'mistakes' : 'quiz');
-  }, [onViewChange, repository, selectedQuizBankIds, toast]);
+  }, [onViewChange, repository, selectedQuizBankIds, toast, updateQuizSessionId]);
 
   const handlePracticeMistakes = useCallback((mistakes: MistakeDetail[]) => {
     const questions: Question[] = mistakes.map(m => ({
@@ -330,6 +453,10 @@ export const useQuizEngine = ({
 
     if (questions.length === 0) return;
 
+    requestTicketRef.current += 1;
+    accumulatedMsRef.current = 0;
+    isExitingRef.current = false;
+    void clearSharedBattleV2();
     setQuizState({
       currentQuestionIndex: 0,
       score: 0,
@@ -342,40 +469,59 @@ export const useQuizEngine = ({
     });
     lastAnsweredQuestionIndexRef.current = null;
     isProcessingRef.current = false;
-    isSettlingRef.current = false;
-    isSettledRef.current = false;
+    lastAutoSettledSessionIdRef.current = null;
+    updateQuizSessionId(crypto.randomUUID());
     setSessionStartTime(Date.now());
     setCurrentSessionMistakes([]);
     onViewChange('quiz');
-  }, [onViewChange]);
+  }, [onViewChange, updateQuizSessionId]);
 
   const handleExitQuiz = useCallback(async (): Promise<boolean> => {
-    if (currentSessionMistakes.length > 0) {
-      const session: RecentMistakeSession = {
-        sessionId: crypto.randomUUID(),
-        timestamp: Date.now(),
-        bankNames: banks.filter(b => sessionBankIds.includes(b.id)).map(b => b.name),
-        mistakes: currentSessionMistakes
-      };
-      repository.addRecentMistakeSession(session);
+    if (inFlightExitRef.current) {
+      return inFlightExitRef.current;
     }
 
-    const settled = await settleCurrentSession('exit');
-    if (settled) {
-      setSessionStartTime(null);
-    } else {
-      toast?.warning?.('學習統計儲存失敗，請檢查儲存空間或稍後重試');
-    }
+    isExitingRef.current = true;
+    const exitPromise = (async (): Promise<boolean> => {
+      if (currentSessionMistakes.length > 0) {
+        const session: RecentMistakeSession = {
+          sessionId: crypto.randomUUID(),
+          timestamp: Date.now(),
+          bankNames: banks.filter(b => sessionBankIds.includes(b.id)).map(b => b.name),
+          mistakes: currentSessionMistakes
+        };
+        repository.addRecentMistakeSession(session);
+      }
 
-    lastAnsweredQuestionIndexRef.current = null;
-    isProcessingRef.current = false;
-    onViewChange('dashboard');
-    setCurrentSessionMistakes([]);
-    return settled;
+      const settled = await settleCurrentSession('exit');
+      if (settled) {
+        accumulatedMsRef.current = 0;
+        setSessionStartTime(null);
+      } else {
+        toast?.warning?.('學習統計儲存失敗，請檢查儲存空間或稍後重試');
+      }
+
+      lastAnsweredQuestionIndexRef.current = null;
+      isProcessingRef.current = false;
+      onViewChange('dashboard');
+      setCurrentSessionMistakes([]);
+      return settled;
+    })();
+
+    inFlightExitRef.current = exitPromise;
+    try {
+      return await exitPromise;
+    } finally {
+      if (inFlightExitRef.current === exitPromise) {
+        inFlightExitRef.current = null;
+      }
+    }
   }, [banks, currentSessionMistakes, onViewChange, repository, sessionBankIds, settleCurrentSession, toast]);
 
   const startChallengeQuiz = useCallback(async (challengeId: string, bankId: string) => {
+    const ticket = ++requestTicketRef.current;
     const questions = await repository.getQuestions(bankId);
+    if (requestTicketRef.current !== ticket) return;
 
     if (questions.length === 0) {
       toast.warning("該題庫沒有題目！");
@@ -385,8 +531,13 @@ export const useQuizEngine = ({
     onChallengeStart?.(challengeId);
     setSessionBankIds([bankId]);
 
+    await clearSharedBattleV2();
+    if (requestTicketRef.current !== ticket) return;
+
     const shuffled = shuffleArray(questions);
 
+    accumulatedMsRef.current = 0;
+    isExitingRef.current = false;
     setQuizState({
       currentQuestionIndex: 0,
       score: 0,
@@ -400,11 +551,11 @@ export const useQuizEngine = ({
     });
     lastAnsweredQuestionIndexRef.current = null;
     isProcessingRef.current = false;
-    isSettlingRef.current = false;
-    isSettledRef.current = false;
+    lastAutoSettledSessionIdRef.current = null;
+    updateQuizSessionId(crypto.randomUUID());
     setSessionStartTime(Date.now());
     onViewChange('quiz');
-  }, [onChallengeStart, onViewChange, repository, toast]);
+  }, [onChallengeStart, onViewChange, repository, toast, updateQuizSessionId]);
 
   const handleAnswer = useCallback((isCorrect: boolean, selectedAnswer: string | string[]) => {
     if (isProcessingRef.current || lastAnsweredQuestionIndexRef.current === quizState.currentQuestionIndex) {
@@ -460,16 +611,20 @@ export const useQuizEngine = ({
   }, [quizState, repository, setMistakeLog]);
 
   const nextQuestion = useCallback(() => {
+    if (isExitingRef.current) return;
     isProcessingRef.current = false;
-    if (quizState.currentQuestionIndex < quizState.totalQuestions - 1) {
-      setQuizState(prev => ({ ...prev, currentQuestionIndex: prev.currentQuestionIndex + 1 }));
-    } else {
-      setQuizState(prev => ({ ...prev, isFinished: true }));
-    }
-  }, [quizState]);
+    setQuizState(prev => {
+      if (prev.isFinished || prev.activeQuestions.length === 0) return prev;
+      if (prev.currentQuestionIndex < prev.totalQuestions - 1) {
+        return { ...prev, currentQuestionIndex: prev.currentQuestionIndex + 1 };
+      }
+      return { ...prev, isFinished: true };
+    });
+  }, []);
 
   return {
     quizState,
+    quizSessionId,
     chunkMeta: quizState.chunkMeta,
     sessionStartTime,
     sessionBankIds,

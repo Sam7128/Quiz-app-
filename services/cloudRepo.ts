@@ -24,6 +24,7 @@ import {
   clearMistakes,
   getSpacedRepetitionItem,
   saveSpacedRepetitionItem as saveLocalSpacedRepetitionItem,
+  saveQuestions as saveLocalQuestions,
   clearSpacedRepetition,
   getRecentMistakeSessions,
   addRecentMistakeSession,
@@ -31,7 +32,6 @@ import {
   clearAllRecentMistakes,
   updateBankFolder as updateLocalBankFolder,
   deleteQuestionArtifacts as deleteLocalQuestionArtifacts,
-  getPracticeSessions as getLocalPracticeSessions,
   getAllPracticeSessions,
   savePracticeSession as saveLocalPracticeSession,
   deletePracticeSession as deleteLocalPracticeSession,
@@ -72,8 +72,13 @@ export class CloudStorageRepository implements IStorageRepository {
     return getCloudQuestions(bankId);
   }
 
-  async saveQuestions(bankId: string, questions: Question[]): Promise<void> {
-    await saveCloudQuestions(bankId, questions);
+  async saveQuestions(bankId: string, questions: Question[], options?: { forceDeleteAll?: boolean }): Promise<void> {
+    const forceDeleteAll = Boolean(options?.forceDeleteAll);
+    if (Array.isArray(questions) && questions.length === 0 && !forceDeleteAll) {
+      throw new Error('Prevented accidental deletion of all questions. Force flag required.');
+    }
+    saveLocalQuestions(bankId, questions);
+    await saveCloudQuestions(bankId, questions, forceDeleteAll);
   }
 
   async deleteQuestionArtifacts(questionId: string): Promise<void> {
@@ -117,7 +122,10 @@ export class CloudStorageRepository implements IStorageRepository {
   }
 
   async recordStudySession(questionsAnswered: number, correctCount: number, durationSeconds: number, sessionType?: 'quiz' | 'focus'): Promise<void> {
-    await recordStudySession(questionsAnswered, correctCount, durationSeconds, sessionType);
+    const ok = await recordStudySession(questionsAnswered, correctCount, durationSeconds, sessionType);
+    if (!ok) {
+      throw new Error('Failed to record cloud study session');
+    }
   }
 
   async getStudyStats(): Promise<StudyStats> {
@@ -171,16 +179,47 @@ export class CloudStorageRepository implements IStorageRepository {
 
   async getPracticeSessions(): Promise<ChunkedPracticeSession[]> {
     const cloudSessions = await getCloudPracticeSessions();
-    if (cloudSessions.length > 0) {
-      return cloudSessions.filter((session) => session.status === 'active');
+    const allLocalSessions = getAllPracticeSessions();
+    const dirtyLocalSessions = allLocalSessions.filter((session) => session.dirty);
+
+    if (cloudSessions.length === 0 && dirtyLocalSessions.length === 0) {
+      return allLocalSessions.filter((session) => session.status === 'active');
     }
-    return getLocalPracticeSessions();
+
+    const mergedMap = new Map<string, ChunkedPracticeSession>();
+    for (const cloudSession of cloudSessions) {
+      if (cloudSession.status === 'active') {
+        mergedMap.set(cloudSession.id, cloudSession);
+      }
+    }
+    for (const localDirty of dirtyLocalSessions) {
+      if (localDirty.status === 'active') {
+        const existing = mergedMap.get(localDirty.id);
+        if (!existing || localDirty.updatedAt >= existing.updatedAt) {
+          mergedMap.set(localDirty.id, localDirty);
+        }
+      } else {
+        mergedMap.delete(localDirty.id);
+      }
+    }
+
+    return Array.from(mergedMap.values());
   }
 
   async savePracticeSession(session: ChunkedPracticeSession): Promise<void> {
     try {
-      await saveCloudPracticeSession(session);
-      removeLocalPracticeSessionCache(session.id);
+      const result = await saveCloudPracticeSession(session);
+      if (result === 'saved') {
+        removeLocalPracticeSessionCache(session.id);
+      } else {
+        saveLocalPracticeSession({
+          ...session,
+          dirty: true,
+          retryCount: result === 'failed' ? (session.retryCount ?? 0) + 1 : (session.retryCount ?? 0),
+          lastSyncError: result === 'degraded' ? 'cloud degraded' : 'cloud save failed',
+          updatedAt: Date.now(),
+        });
+      }
     } catch (error) {
       const message = error instanceof Error ? error.message : 'cloud save failed';
       saveLocalPracticeSession({

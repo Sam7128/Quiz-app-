@@ -12,6 +12,31 @@ export interface StudyStats {
   totalDurationSeconds: number;
 }
 
+const MAX_STUDY_SESSION_DURATION_SECONDS = 14400;
+
+const normalizeStudySessionMetrics = (
+  questionsAnswered: number,
+  correctCount: number,
+  durationSeconds: number
+): { safeQuestions: number; safeCorrect: number; safeDuration: number } => {
+  const safeQuestions = Number.isFinite(questionsAnswered) && questionsAnswered > 0 ? Math.floor(questionsAnswered) : 0;
+  const rawCorrect = Number.isFinite(correctCount) && correctCount > 0 ? Math.floor(correctCount) : 0;
+  const safeCorrect = Math.min(safeQuestions, rawCorrect);
+  const rawDuration = Number.isFinite(durationSeconds) && durationSeconds > 0 ? Math.floor(durationSeconds) : 0;
+  const safeDuration = Math.min(MAX_STUDY_SESSION_DURATION_SECONDS, rawDuration);
+  return { safeQuestions, safeCorrect, safeDuration };
+};
+
+const isMissingAtomicRpcError = (error: { code?: string; message?: string } | null | undefined): boolean => {
+  if (!error) return false;
+  if (error.code === 'PGRST202' || error.code === '42883') return true;
+  const msg = typeof error.message === 'string' ? error.message.toLowerCase() : '';
+  return (
+    msg.includes('record_study_session_atomic') &&
+    (msg.includes('could not find the function') || msg.includes('does not exist'))
+  );
+};
+
 /**
  * Record a study session
  */
@@ -21,19 +46,38 @@ export const recordStudySession = async (
   durationSeconds: number,
   sessionType: 'quiz' | 'focus' = 'quiz'
 ): Promise<boolean> => {
-  const safeQuestions = Number.isFinite(questionsAnswered) && questionsAnswered > 0 ? Math.floor(questionsAnswered) : 0;
-  const safeCorrect = Number.isFinite(correctCount) && correctCount > 0 ? Math.floor(correctCount) : 0;
-  const safeDuration = Number.isFinite(durationSeconds) && durationSeconds > 0 ? Math.floor(durationSeconds) : 0;
+  const { safeQuestions, safeCorrect, safeDuration } = normalizeStudySessionMetrics(
+    questionsAnswered,
+    correctCount,
+    durationSeconds
+  );
 
   if (sessionType === 'quiz' && safeQuestions === 0 && safeDuration < 5) {
     return true;
   }
   const { data: { user } } = await supabase.auth.getUser();
-  if (!user) return false;
+  if (!user) {
+    throw new Error('Not authenticated: cannot record study session');
+  }
 
   const today = getLocalDateString();
 
-  // Check if session exists for today
+  const { error: rpcError } = await supabase.rpc('record_study_session_atomic', {
+    p_session_date: today,
+    p_questions_answered: safeQuestions,
+    p_correct_count: safeCorrect,
+    p_session_duration: safeDuration
+  });
+
+  if (!rpcError) {
+    return true;
+  }
+
+  if (!isMissingAtomicRpcError(rpcError)) {
+    throw new Error(`Failed to record study session via RPC: ${rpcError.message}`);
+  }
+
+  // Fallback when atomic RPC is not yet deployed in Supabase
   const { data: sessions, error: fetchError } = await supabase
     .from('study_sessions')
     .select('*')
@@ -42,14 +86,12 @@ export const recordStudySession = async (
     .limit(1);
 
   if (fetchError) {
-    console.error('Error fetching study session:', fetchError);
-    return false;
+    throw new Error(`Failed to fetch study session: ${fetchError.message}`);
   }
 
   const existing = sessions?.[0];
 
   if (existing) {
-    // Update existing session
     const { error } = await supabase
       .from('study_sessions')
       .update({
@@ -60,11 +102,9 @@ export const recordStudySession = async (
       .eq('id', existing.id);
 
     if (error) {
-      console.error('Error updating study session:', error);
-      return false;
+      throw new Error(`Failed to update study session: ${error.message}`);
     }
   } else {
-    // Create new session
     const { error } = await supabase
       .from('study_sessions')
       .insert({
@@ -76,8 +116,7 @@ export const recordStudySession = async (
       });
 
     if (error) {
-      console.error('Error creating study session:', error);
-      return false;
+      throw new Error(`Failed to create study session: ${error.message}`);
     }
   }
 
@@ -175,9 +214,11 @@ export const recordLocalStudySession = (
   durationSeconds: number,
   sessionType: 'quiz' | 'focus' = 'quiz'
 ): void => {
-  const safeQuestions = Number.isFinite(questionsAnswered) && questionsAnswered > 0 ? Math.floor(questionsAnswered) : 0;
-  const safeCorrect = Number.isFinite(correctCount) && correctCount > 0 ? Math.floor(correctCount) : 0;
-  const safeDuration = Number.isFinite(durationSeconds) && durationSeconds > 0 ? Math.floor(durationSeconds) : 0;
+  const { safeQuestions, safeCorrect, safeDuration } = normalizeStudySessionMetrics(
+    questionsAnswered,
+    correctCount,
+    durationSeconds
+  );
 
   if (sessionType === 'quiz' && safeQuestions === 0 && safeDuration < 5) {
     return;
@@ -208,11 +249,7 @@ export const recordLocalStudySession = (
     new Date(s.sessionDate) >= thirtyDaysAgo
   );
 
-  try {
-    localStorage.setItem(STORAGE_KEYS.STUDY_SESSIONS, JSON.stringify(filteredSessions));
-  } catch (e) {
-    console.warn('[Analytics] Failed to save local study sessions:', e);
-  }
+  localStorage.setItem(STORAGE_KEYS.STUDY_SESSIONS, JSON.stringify(filteredSessions));
 };
 
 /**

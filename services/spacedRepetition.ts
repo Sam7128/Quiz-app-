@@ -37,7 +37,7 @@ const calculateNextInterval = (
     return 6;
   }
 
-  return interval * easinessFactor;
+  return Math.round(interval * easinessFactor);
 };
 
 const ensureQuestionId = (questionId: string): void => {

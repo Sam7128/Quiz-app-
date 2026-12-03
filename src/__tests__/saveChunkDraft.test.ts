@@ -66,7 +66,7 @@ describe('saveChunkDraft version guard and quota recovery', () => {
     expect(getChunkDraft('session-1', 0)).toEqual(newer);
   });
 
-  it('bypasses version guard when clock rewind is greater than 1 hour', () => {
+  it('rejects older updatedAt even when time difference is greater than 1 hour', () => {
     const oneHourMs = 60 * 60 * 1000;
     const existing: ChunkDraftState = {
       sessionId: 'session-1',
@@ -78,19 +78,18 @@ describe('saveChunkDraft version guard and quota recovery', () => {
     };
     saveChunkDraft(existing);
 
-    // Incoming draft is older but by more than 1 hour (rewind bypass)
+    // Incoming draft is older by more than 1 hour; strict version guard must still reject overwrite
     const rewoundDraft: ChunkDraftState = {
       sessionId: 'session-1',
       chunkIndex: 0,
       currentQuestionIndex: 2,
       score: 1,
       wrongQuestionIds: [],
-      updatedAt: 5000000 - (oneHourMs + 1000), // rewound by > 1 hour
+      updatedAt: 5000000 - (oneHourMs + 1000),
     };
     saveChunkDraft(rewoundDraft);
 
-    // Should successfully overwrite due to rewind bypass
-    expect(getChunkDraft('session-1', 0)).toEqual(rewoundDraft);
+    expect(getChunkDraft('session-1', 0)).toEqual(existing);
   });
 
   it('evicts the oldest draft on QuotaExceededError and retries successfully', () => {

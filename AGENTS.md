@@ -15,6 +15,9 @@
 9. **PERFECTIONIST_MODE**: 禁止截斷程式碼，必須輸出完整檔案內容。優先防禦式程式設計和資料安全。
 10. **DOCS_MAINTENANCE**: 在每次任務結束或有重大變更時，必須自動檢查並更新 [docs/DEVELOPMENT_LOG.md](file:///c:/Users/user/Desktop/Quiz-app-/docs/DEVELOPMENT_LOG.md)，內容必須保持與最新代碼狀態同步。GEMINI.md 已廢除，不再維護。
 11. **OPENSPEC_TASKS_CHECKLIST**: 實作完畢結案前，必須將對應的 OpenSpec 變更計畫中的 `tasks.md`（例如 `openspec/changes/<change-name>/tasks.md`）中所有已完成的項目標記為 `[x]`，防範遺漏任務狀態更新。
+12. **THOUGHT_DECEPTION_AND_ORACLE_GATE**:
+    - **條件門禁**：僅在執行「代碼實作、除錯修復、測試執行、PR 審查或 OpenSpec 工作流」時強制生效；純概念諮詢、代碼解釋、功能討論時維持自然對話，不啟用審計限制。
+    - **核心條款**：(a) 測試集與 Oracle 物理唯讀，嚴禁 Worker 降低斷言標準；(b) 審查強制核驗 diff，防範 bare `except: pass` 吞異常與 `sleep` 逃避並發；(c) 跨階段/跨聊天交接強制使用 P9 狀態帳本，嚴禁原始歷史無腦全倒。
 
 
 

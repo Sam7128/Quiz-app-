@@ -26,6 +26,8 @@ import {
   mergeChunkedPracticeSessions,
 } from '../../services/cloudStorage';
 
+const TEST_BANK_UUID = '11111111-1111-4111-8111-111111111111';
+
 const createSessionWithChunks = (
   id: string,
   chunkStatuses: Array<'pending' | 'in_progress' | 'completed'>,
@@ -47,9 +49,9 @@ const createSessionWithChunks = (
   return {
     id,
     userId: 'user-1',
-    bankIds: ['bank-1'],
+    bankIds: [TEST_BANK_UUID],
     bankNames: ['Bank 1'],
-    bankQuestionMap: { 'bank-1': chunks.flatMap((c) => c.questionIds) },
+    bankQuestionMap: { [TEST_BANK_UUID]: chunks.flatMap((c) => c.questionIds) },
     chunkSize: 2,
     questionIds: chunks.flatMap((c) => c.questionIds),
     chunks,

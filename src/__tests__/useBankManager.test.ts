@@ -211,4 +211,55 @@ describe('useBankManager refreshBanksData sync logic', () => {
     const updatedLocal = JSON.parse(localStorage.getItem(STORAGE_KEYS.BANKS_META) || '[]');
     expect(updatedLocal[0].cloudSyncedAt).toBeUndefined();
   });
+
+  it('BM-07: refreshBanksData 在 confirmDialog 阻塞期間並發呼叫應複用單一 Promise，不回傳假 []', async () => {
+    const repo = createMockRepository();
+    const syncedBank: BankMetadata = { id: 'cloud-1', name: 'Synced Bank', createdAt: 100, questionCount: 2 };
+    repo.getBanks
+      .mockResolvedValueOnce([])
+      .mockResolvedValue([syncedBank]);
+
+    let resolveConfirm!: (value: boolean) => void;
+    confirmMock.mockImplementationOnce(
+      () => new Promise<boolean>((resolve) => {
+        resolveConfirm = resolve;
+      })
+    );
+    repo.syncLocalToCloud.mockImplementationOnce(async () => {
+      localStorage.setItem(
+        STORAGE_KEYS.BANKS_META,
+        JSON.stringify([{ id: 'local-1', name: 'Local Bank', createdAt: 100, questionCount: 2, cloudSyncedAt: Date.now() }])
+      );
+      return { successIds: ['local-1'], failed: [] };
+    });
+
+    localStorage.setItem(
+      STORAGE_KEYS.BANKS_META,
+      JSON.stringify([{ id: 'local-1', name: 'Local Bank', createdAt: 100, questionCount: 2 }])
+    );
+
+    const { result } = renderHook(() => useBankManager({
+      repository: repo as unknown as IStorageRepository,
+      dispatch: vi.fn(),
+      banks: [],
+      selectedQuizBankIds: [],
+      user: { id: 'test-user' }
+    }));
+
+    let p1!: Promise<BankMetadata[]>;
+    let p2!: Promise<BankMetadata[]>;
+    await act(async () => {
+      p1 = result.current.refreshBanksData();
+      p2 = result.current.refreshBanksData();
+      await Promise.resolve();
+      await Promise.resolve();
+      resolveConfirm(true);
+    });
+
+    const [res1, res2] = await Promise.all([p1, p2]);
+    expect(res1).toHaveLength(1);
+    expect(res2).toEqual(res1);
+    expect(res2[0].id).toBe('cloud-1');
+    expect(confirmMock).toHaveBeenCalledTimes(1);
+  });
 });

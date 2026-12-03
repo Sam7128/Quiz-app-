@@ -56,7 +56,7 @@ export class LocalStorageRepository implements IStorageRepository {
     return getLocalQuestions(bankId);
   }
 
-  async saveQuestions(bankId: string, questions: Question[]): Promise<void> {
+  async saveQuestions(bankId: string, questions: Question[], _options?: { forceDeleteAll?: boolean }): Promise<void> {
     saveLocalQuestions(bankId, questions);
   }
 

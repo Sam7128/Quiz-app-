@@ -36,6 +36,7 @@ interface ChunkRuntimeProgress {
   currentQuestionIndex: number;
   score: number;
   wrongQuestionIds: string[];
+  userAnswerMap?: Record<string, string | string[]>;
 }
 
 interface UseChunkedPracticeOptions {
@@ -91,17 +92,33 @@ export const useChunkedPractice = ({
   const [chunkSummary, setChunkSummary] = useState<ChunkSummaryState | null>(null);
   const [currentChunkMeta, setCurrentChunkMeta] = useState<ChunkMeta | null>(null);
   const latestProgressRef = useRef<ChunkRuntimeProgress | null>(null);
+  const loadSeqRef = useRef(0);
+  const isMountedRef = useRef(true);
+
+  useEffect(() => {
+    isMountedRef.current = true;
+    return () => {
+      isMountedRef.current = false;
+      loadSeqRef.current += 1;
+    };
+  }, []);
 
   const chunkSizeOptions = useMemo(() => [...CHUNK_SIZE_OPTIONS], []);
 
   const loadActiveSessions = useCallback(async () => {
+    const seq = ++loadSeqRef.current;
     setIsLoading(true);
     try {
       const sessions = await repository.getPracticeSessions();
+      if (!isMountedRef.current || seq !== loadSeqRef.current) return;
       const ordered = [...sessions].sort((a, b) => b.updatedAt - a.updatedAt);
       setActiveSessions(ordered);
+    } catch (err) {
+      console.warn('[useChunkedPractice] Failed to load active sessions:', err);
     } finally {
-      setIsLoading(false);
+      if (isMountedRef.current && seq === loadSeqRef.current) {
+        setIsLoading(false);
+      }
     }
   }, [repository]);
 
@@ -295,6 +312,7 @@ export const useChunkedPractice = ({
           currentQuestionIndex: draft.currentQuestionIndex,
           score: draft.score,
           wrongQuestionIds: draft.wrongQuestionIds,
+          ...(draft.userAnswerMap !== undefined ? { userAnswerMap: draft.userAnswerMap } : {}),
         }
       : null;
 
@@ -410,6 +428,7 @@ export const useChunkedPractice = ({
       currentQuestionIndex: progress.currentQuestionIndex,
       score: progress.score,
       wrongQuestionIds: progress.wrongQuestionIds,
+      ...(progress.userAnswerMap !== undefined ? { userAnswerMap: progress.userAnswerMap } : {}),
       updatedAt: Date.now(),
     });
   }, []);

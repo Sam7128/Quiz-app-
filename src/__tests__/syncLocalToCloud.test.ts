@@ -175,4 +175,40 @@ describe('syncLocalToCloud', () => {
     expect(result.successIds).toEqual([]);
     expect(result.failed).toEqual([]);
   });
+
+  it('passes folderId and skips saveCloudQuestions for empty banks', async () => {
+    const insertPayloads: unknown[] = [];
+    const questionUpsertMock = vi.fn().mockResolvedValue({ error: null });
+
+    mocks.from.mockImplementation((table: string) => {
+      if (table === 'banks') {
+        return {
+          insert: (payload: unknown) => {
+            insertPayloads.push(payload);
+            return {
+              select: () => ({
+                single: async () => ({ data: { id: 'cloud-empty-1' }, error: null })
+              })
+            };
+          }
+        };
+      }
+      if (table === 'questions') {
+        return { upsert: questionUpsertMock };
+      }
+      return {};
+    });
+
+    const localBanks: BankMetadata[] = [
+      { id: 'local-empty', name: 'Empty Bank', createdAt: 1000, questionCount: 0, folderId: 'folder-99' }
+    ];
+    localStorage.setItem('mindspark_bank_local-empty', JSON.stringify([]));
+
+    const result = await syncLocalToCloud(localBanks);
+
+    expect(result.successIds).toEqual(['local-empty']);
+    expect(result.failed).toEqual([]);
+    expect(insertPayloads[0]).toMatchObject({ folder_id: 'folder-99' });
+    expect(questionUpsertMock).not.toHaveBeenCalled();
+  });
 });

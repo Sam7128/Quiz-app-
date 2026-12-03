@@ -3,9 +3,11 @@ import {
   BATTLE_STATE_V1_KEY,
   BATTLE_STATE_V2_KEY,
   BATTLE_STATE_V2_SIGNATURE_KEY,
+  type BattlePersistenceSigner,
   createBattlePersistence,
   decodeBattleEnvelope,
   encodeBattleSnapshot,
+  getSharedBattlePersistence,
 } from '../../services/battle/battlePersistence';
 import { createInitialBattleProgress, DEFAULT_BATTLE_REGISTRY } from '../../services/battle/battleEngine';
 import { MemoryStorage, createSequenceRng, createTestDependencies } from './battleTestUtils';
@@ -133,5 +135,78 @@ describe('battlePersistence', () => {
     expect(raw).not.toBeNull();
     expect(raw ? decodeBattleEnvelope(raw)?.questionsAnswered : null).toBe(2);
     expect(sign).toHaveBeenCalledTimes(2);
+  });
+
+  it('BM-01: deferred signer.sign() 飛行中呼叫 clearV2()，resolve 後 V2 與 _sig 皆為空', async () => {
+    const storage = new MemoryStorage();
+    let resolveSign!: (sig: string) => void;
+    const deferredSigner: BattlePersistenceSigner = {
+      sign: vi.fn(
+        () => new Promise<string>((resolve) => {
+          resolveSign = resolve;
+        })
+      ),
+      verify: vi.fn(async (data, sig) => sig === `sig:${data}`),
+    };
+
+    const persistence = createBattlePersistence(storage, deferredSigner);
+    const writePromise = persistence.write(createProgress(5));
+    await Promise.resolve();
+
+    const clearPromise = persistence.clearV2();
+    resolveSign('sig:stale-write');
+
+    await Promise.all([writePromise, clearPromise]);
+
+    expect(storage.getItem(BATTLE_STATE_V2_KEY)).toBeNull();
+    expect(storage.getItem(BATTLE_STATE_V2_SIGNATURE_KEY)).toBeNull();
+    expect(await persistence.load()).toBeNull();
+  });
+
+  it('BM-01: getSharedBattlePersistence 對同一個 storage 回傳共用單例', () => {
+    const storage = new MemoryStorage();
+    const first = getSharedBattlePersistence(storage);
+    const second = getSharedBattlePersistence(storage);
+    expect(first).toBe(second);
+  });
+
+  it('BM-01: 10 筆並發 write 進行中於第 3 筆呼叫 clearV2()，全數收斂且 V2 與 _sig 皆為 null', async () => {
+    const storage = new MemoryStorage();
+    let signCallCount = 0;
+    let resolveWrite3!: () => void;
+    const deferredSigner: BattlePersistenceSigner = {
+      sign: vi.fn(
+        (data: string) =>
+          new Promise<string>((resolve) => {
+            signCallCount += 1;
+            const current = signCallCount;
+            if (current === 3) {
+              resolveWrite3 = () => resolve(`sig:3:${data}`);
+              return;
+            }
+            resolve(`sig:${current}:${data}`);
+          })
+      ),
+      verify: vi.fn(async (data, sig) => sig.endsWith(`:${data}`)),
+    };
+
+    const persistence = createBattlePersistence(storage, deferredSigner);
+    const writes: Promise<void>[] = [];
+    for (let i = 1; i <= 10; i += 1) {
+      writes.push(persistence.write(createProgress(i)));
+    }
+
+    await vi.waitFor(() => {
+      expect(signCallCount).toBe(3);
+    });
+
+    const clearPromise = persistence.clearV2();
+    resolveWrite3();
+
+    await Promise.all([...writes, clearPromise]);
+
+    expect(storage.getItem(BATTLE_STATE_V2_KEY)).toBeNull();
+    expect(storage.getItem(BATTLE_STATE_V2_SIGNATURE_KEY)).toBeNull();
+    expect(await persistence.load()).toBeNull();
   });
 });

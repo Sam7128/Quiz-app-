@@ -445,4 +445,96 @@ describe('Auto Advance on Correct & Conflict Elimination (QuizCard)', () => {
     });
     expect(handleNext).toHaveBeenCalledTimes(1);
   });
+
+  it('BM-05: 50ms 內連按 5 次 Enter 最多只觸發一次 onNext，且不越界', () => {
+    vi.spyOn(storageModule, 'getUserSettings').mockReturnValue({
+      restBreakInterval: 20,
+      autoAdvanceOnCorrect: false,
+    });
+
+    const handleNext = vi.fn();
+
+    render(
+      <QuizCard
+        question={mockLastQuestion}
+        currentIndex={1}
+        totalQuestions={2}
+        onAnswer={vi.fn()}
+        onNext={handleNext}
+        isLastQuestion={true}
+        onExit={vi.fn()}
+        gameMode={false}
+      />
+    );
+
+    act(() => {
+      fireEvent.click(screen.getByText('選項 1'));
+    });
+
+    act(() => {
+      for (let i = 0; i < 5; i += 1) {
+        fireEvent.keyDown(window, { key: 'Enter' });
+        vi.advanceTimersByTime(10);
+      }
+    });
+
+    expect(handleNext).toHaveBeenCalledTimes(1);
+  });
+
+  it('BM-05: autoAdvance 計時器期間按 Escape 退出應立即清除計時器，不重入 onNext', () => {
+    vi.spyOn(storageModule, 'getUserSettings').mockReturnValue({
+      restBreakInterval: 20,
+      autoAdvanceOnCorrect: true,
+    });
+
+    const handleNext = vi.fn();
+    const handleExit = vi.fn();
+
+    render(
+      <QuizCard
+        question={mockQuestion}
+        currentIndex={0}
+        totalQuestions={2}
+        onAnswer={vi.fn()}
+        onNext={handleNext}
+        isLastQuestion={false}
+        onExit={handleExit}
+        gameMode={false}
+      />
+    );
+
+    act(() => {
+      fireEvent.click(screen.getByText('選項 A'));
+    });
+
+    act(() => {
+      vi.advanceTimersByTime(200);
+      fireEvent.keyDown(window, { key: 'Escape' });
+    });
+
+    expect(handleExit).toHaveBeenCalledTimes(1);
+
+    act(() => {
+      vi.advanceTimersByTime(2000);
+    });
+
+    expect(handleNext).not.toHaveBeenCalled();
+  });
+
+  it('BM-05: question 為 undefined 時渲染安全防呆畫面而不崩潰', () => {
+    render(
+      <QuizCard
+        question={undefined}
+        currentIndex={2}
+        totalQuestions={2}
+        onAnswer={vi.fn()}
+        onNext={vi.fn()}
+        isLastQuestion={true}
+        onExit={vi.fn()}
+        gameMode={false}
+      />
+    );
+
+    expect(screen.getByText('題目載入中或已完成')).toBeTruthy();
+  });
 });

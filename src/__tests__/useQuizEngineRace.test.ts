@@ -237,4 +237,138 @@ describe('useQuizEngine Race Condition Protection (H1)', () => {
     expect(result.current.quizState.score).toBe(1);
     expect(saveSpacedRepetitionMock).toHaveBeenCalledTimes(1);
   });
+
+  it('restoreSession: 刪題後將 currentIndex 與 score 安全 clamp，並還原 userAnswerMap 與累積時長', async () => {
+    const { repo } = createRepository([questionSet[0]]);
+    const recordStudySessionMock = vi.fn().mockResolvedValue(undefined);
+    repo.recordStudySession = recordStudySessionMock;
+
+    const { result } = renderHook(() =>
+      useQuizEngine({
+        banks,
+        selectedQuizBankIds: ['bank-1'],
+        repository: repo,
+        setMistakeLog: vi.fn(),
+        onViewChange: vi.fn(),
+        loading: false,
+        toast: { warning: vi.fn() },
+      })
+    );
+
+    await act(async () => {
+      await result.current.restoreSession({
+        bankIds: ['bank-1'],
+        questionIds: ['q-1', 'q-deleted-1', 'q-deleted-2'],
+        currentIndex: 2,
+        score: 3,
+        wrongQuestionIds: ['q-deleted-1'],
+        savedAt: Date.now(),
+        accumulatedMs: 12000,
+        userAnswerMap: { 'q-1': 'A' },
+      });
+    });
+
+    expect(result.current.quizState.totalQuestions).toBe(1);
+    expect(result.current.quizState.currentQuestionIndex).toBe(0);
+    expect(result.current.quizState.score).toBe(1);
+    expect(result.current.quizState.wrongQuestionIds).toEqual([]);
+    expect(result.current.quizState.userAnswerMap).toEqual({ 'q-1': 'A' });
+
+    await act(async () => {
+      await result.current.settleCurrentSession('restored_check');
+    });
+
+    expect(recordStudySessionMock).toHaveBeenCalledTimes(1);
+    expect(recordStudySessionMock.mock.calls[0][2]).toBeGreaterThanOrEqual(12);
+  });
+
+  it('RequestTicket: 快速連點 startQuiz 時，較晚發起但較快返回的請求勝出，遲到請求被丟棄', async () => {
+    const { repo } = createRepository(questionSet);
+    let resolveSlow!: (qs: Question[]) => void;
+    repo.getQuestions = vi.fn().mockImplementation((bankId: string) => {
+      if (bankId === 'bank-slow') {
+        return new Promise<Question[]>((resolve) => {
+          resolveSlow = resolve;
+        });
+      }
+      return Promise.resolve([questionSet[1]]);
+    });
+
+    const { result } = renderHook(() =>
+      useQuizEngine({
+        banks: [
+          { id: 'bank-slow', name: 'Slow', createdAt: 0, questionCount: 1 },
+          { id: 'bank-fast', name: 'Fast', createdAt: 0, questionCount: 1 },
+        ],
+        selectedQuizBankIds: ['bank-slow'],
+        repository: repo,
+        setMistakeLog: vi.fn(),
+        onViewChange: vi.fn(),
+        loading: false,
+        toast: { warning: vi.fn() },
+      })
+    );
+
+    let slowPromise!: Promise<void>;
+    await act(async () => {
+      slowPromise = result.current.startQuiz(1, 'random', undefined, ['bank-slow']);
+      await result.current.startQuiz(1, 'random', undefined, ['bank-fast']);
+    });
+
+    expect(result.current.sessionBankIds).toEqual(['bank-fast']);
+    expect(result.current.quizState.activeQuestions.map(q => q.id)).toEqual(['q-2']);
+
+    await act(async () => {
+      resolveSlow([questionSet[0]]);
+      await slowPromise;
+    });
+
+    expect(result.current.sessionBankIds).toEqual(['bank-fast']);
+    expect(result.current.quizState.activeQuestions.map(q => q.id)).toEqual(['q-2']);
+  });
+
+  it('BM-05 Hook 防護: handleExitQuiz 期間殘留呼叫 nextQuestion() 不得推進題號或觸發 onChunkComplete 重入', async () => {
+    const { repo } = createRepository([questionSet[0]]);
+    const onChunkComplete = vi.fn().mockResolvedValue(undefined);
+
+    const { result } = renderHook(() =>
+      useQuizEngine({
+        banks,
+        selectedQuizBankIds: ['bank-1'],
+        repository: repo,
+        setMistakeLog: vi.fn(),
+        onViewChange: vi.fn(),
+        loading: false,
+        toast: { warning: vi.fn() },
+        onChunkComplete,
+      })
+    );
+
+    await act(async () => {
+      await result.current.startQuiz(
+        1,
+        'chunked',
+        ['q-1'],
+        ['bank-1'],
+        { sessionId: 'chunk-exit-guard', chunkIndex: 0, totalChunks: 2 }
+      );
+    });
+
+    act(() => {
+      result.current.handleAnswer(true, 'A');
+    });
+
+    await act(async () => {
+      await result.current.handleExitQuiz();
+    });
+
+    // Simulate stale autoAdvance timer firing nextQuestion after exit started
+    await act(async () => {
+      result.current.nextQuestion();
+      await Promise.resolve();
+    });
+
+    expect(result.current.quizState.isFinished).toBe(false);
+    expect(onChunkComplete).not.toHaveBeenCalled();
+  });
 });

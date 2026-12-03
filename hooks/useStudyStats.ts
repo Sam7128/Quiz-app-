@@ -1,4 +1,4 @@
-import { useState, useEffect, useCallback } from 'react';
+import { useState, useEffect, useCallback, useRef } from 'react';
 import { StudyStats } from '../services/analytics';
 import { useRepository } from '../contexts/RepositoryContext';
 import { isAbortError } from '../utils/isAbortError';
@@ -15,8 +15,10 @@ export const useStudyStats = (): UseStudyStatsReturn => {
   const [stats, setStats] = useState<StudyStats | null>(null);
   const [dailyStats, setDailyStats] = useState<{ date: string; questions: number; correct: number }[]>([]);
   const [loading, setLoading] = useState(true);
+  const fetchSeqRef = useRef(0);
 
   const fetchStats = useCallback(async () => {
+    const seq = ++fetchSeqRef.current;
     setLoading(true);
 
     try {
@@ -24,13 +26,16 @@ export const useStudyStats = (): UseStudyStatsReturn => {
         repository.getStudyStats(),
         repository.getDailyStats()
       ]);
+      if (seq !== fetchSeqRef.current) return;
       setStats(statsData);
       setDailyStats(dailyData);
     } catch (error) {
       if (isAbortError(error)) return;
       console.error('Error fetching study stats:', error);
     } finally {
-      setLoading(false);
+      if (seq === fetchSeqRef.current) {
+        setLoading(false);
+      }
     }
   }, [repository]);
 

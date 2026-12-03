@@ -79,5 +79,6 @@ export const unlockLocalAchievement = async (achievementId: string): Promise<voi
     }
   } catch (e) {
     console.error('[Achievements] Failed to unlock local achievement:', e);
+    throw e instanceof Error ? e : new Error(String(e));
   }
 };

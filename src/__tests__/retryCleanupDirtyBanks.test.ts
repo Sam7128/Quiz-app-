@@ -12,6 +12,7 @@ vi.mock('../../services/supabase', () => ({
 }));
 
 import { retryCleanupDirtyBanks } from '../../services/cloudStorage';
+import { CloudStorageRepository } from '../../services/cloudRepo';
 
 describe('retryCleanupDirtyBanks', () => {
   beforeEach(() => {
@@ -233,5 +234,77 @@ describe('retryCleanupDirtyBanks', () => {
 
     expect(deleteInMock).toHaveBeenCalledWith('id', ['orphan-123']);
     expect(deleteEqMock).toHaveBeenCalledWith('bank_id', bankId);
+  });
+
+  it('BM-06: preserves concurrent addDirtyBank during retryCleanupDirtyBanks', async () => {
+    const bankId = 'bank-initial';
+    localStorage.setItem('mindspark_dirty_banks', JSON.stringify([bankId]));
+    localStorage.setItem(
+      STORAGE_KEYS.BANK_PREFIX + bankId,
+      JSON.stringify([
+        { id: '33333333-3333-4333-8333-333333333333', question: 'Q', options: ['A'], answer: 'A', type: 'single' },
+      ])
+    );
+
+    const upsertMock = vi.fn().mockImplementation(async () => {
+      // Simulate concurrent addDirtyBank while async upsert is in flight
+      const currentRaw = localStorage.getItem('mindspark_dirty_banks');
+      const current: string[] = currentRaw ? JSON.parse(currentRaw) : [];
+      localStorage.setItem('mindspark_dirty_banks', JSON.stringify([...current, 'bank-concurrent']));
+      return { error: null };
+    });
+    const selectEqMock = vi.fn().mockResolvedValue({
+      data: [{ id: '33333333-3333-4333-8333-333333333333' }],
+      error: null,
+    });
+    mocks.from.mockReturnValue({
+      upsert: upsertMock,
+      select: vi.fn().mockReturnValue({ eq: selectEqMock }),
+    });
+
+    await retryCleanupDirtyBanks();
+
+    const finalDirty = JSON.parse(localStorage.getItem('mindspark_dirty_banks') || '[]');
+    expect(finalDirty).toEqual(['bank-concurrent']);
+  });
+
+  it('CloudStorageRepository.saveQuestions syncs local cache even if cloud save fails', async () => {
+    const bankId = 'bank-sync-cache';
+    const questions = [
+      { id: '44444444-4444-4444-8444-444444444444', question: 'Q4', options: ['A', 'B'], answer: 'A', type: 'single' as const },
+    ];
+    mocks.from.mockReturnValue({
+      upsert: vi.fn().mockResolvedValue({ error: { message: 'Cloud down' } }),
+    });
+
+    const repo = new CloudStorageRepository();
+    await expect(repo.saveQuestions(bankId, questions)).rejects.toThrow('Failed to save cloud questions');
+
+    const cachedRaw = localStorage.getItem(STORAGE_KEYS.BANK_PREFIX + bankId);
+    expect(cachedRaw).not.toBeNull();
+    expect(JSON.parse(cachedRaw!)).toHaveLength(1);
+  });
+
+  it('preserves dirty flag for same bankId when local cache changes while retryCleanupDirtyBanks is in flight', async () => {
+    const bankId = 'bank-aba-same-id';
+    const q1 = [{ id: '33333333-3333-4333-8333-333333333333', question: 'Q1', options: ['A'], answer: 'A', type: 'single' }];
+    const q2 = [{ id: '44444444-4444-4444-8444-444444444444', question: 'Q2', options: ['B'], answer: 'B', type: 'single' }];
+    localStorage.setItem('mindspark_dirty_banks', JSON.stringify([bankId]));
+    localStorage.setItem(STORAGE_KEYS.BANK_PREFIX + bankId, JSON.stringify(q1));
+
+    mocks.from.mockReturnValue({
+      upsert: vi.fn().mockImplementation(async () => {
+        localStorage.setItem(STORAGE_KEYS.BANK_PREFIX + bankId, JSON.stringify(q2));
+        return { error: null };
+      }),
+      select: vi.fn().mockReturnValue({
+        eq: vi.fn().mockResolvedValue({ data: [{ id: q1[0].id }], error: null }),
+      }),
+    });
+
+    await retryCleanupDirtyBanks();
+
+    const finalDirty = JSON.parse(localStorage.getItem('mindspark_dirty_banks') || '[]');
+    expect(finalDirty).toEqual([bankId]);
   });
 });

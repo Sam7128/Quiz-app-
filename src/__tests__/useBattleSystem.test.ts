@@ -4,6 +4,7 @@ import { useBattleSystem } from '../../hooks/useBattleSystem';
 import {
     BATTLE_STATE_V2_KEY,
     BATTLE_STATE_V2_SIGNATURE_KEY,
+    getSharedBattlePersistence,
 } from '../../services/battle/battlePersistence';
 import { verifyData } from '../../utils/integrityCheck';
 import { webcrypto } from 'crypto';
@@ -217,5 +218,54 @@ describe('useBattleSystem Hook', () => {
             const parsed: unknown = JSON.parse(savedState!);
             expect(parsed).toMatchObject({ version: 2, snapshot: { streak: 5 } });
         });
+    });
+
+    it('BM-09: 主角受損後同局 gameMode OFF→ON（endBattle + resumeBattle）恢復原 HP 不免費回滿', async () => {
+        const { result } = renderHook(() => useBattleSystem({ quizSessionId: 'session-bm09' }));
+        await waitFor(() => expect(result.current.isInitialized).toBe(true));
+
+        act(() => result.current.startBattle());
+        const maxHp = result.current.battleState.heroMaxHp;
+
+        act(() => result.current.triggerAnswer(false));
+        const damagedHp = result.current.battleState.heroHp;
+        expect(damagedHp).toBeLessThan(maxHp);
+
+        act(() => result.current.endBattle());
+        expect(result.current.battleState.isActive).toBe(false);
+
+        act(() => result.current.resumeBattle());
+        expect(result.current.battleState.isActive).toBe(true);
+        expect(result.current.battleState.heroHp).toBe(damagedHp);
+    });
+
+    it('BM-01 Hook 整合: 共用單例 clearV2 後，不同 quizSessionId 不繼承舊局殘血', async () => {
+        const { result: firstHook, unmount } = renderHook(() =>
+            useBattleSystem({ quizSessionId: 'session-old' })
+        );
+        await waitFor(() => expect(firstHook.current.isInitialized).toBe(true));
+
+        act(() => firstHook.current.startBattle());
+        act(() => firstHook.current.triggerAnswer(false));
+        const damagedHp = firstHook.current.battleState.heroHp;
+        expect(damagedHp).toBeLessThan(firstHook.current.battleState.heroMaxHp);
+
+        await waitFor(() => {
+            expect(localStorage.getItem(BATTLE_STATE_V2_KEY)).not.toBeNull();
+        });
+
+        await act(async () => {
+            await getSharedBattlePersistence(window.localStorage).clearV2();
+        });
+        expect(localStorage.getItem(BATTLE_STATE_V2_KEY)).toBeNull();
+        expect(localStorage.getItem(BATTLE_STATE_V2_SIGNATURE_KEY)).toBeNull();
+        unmount();
+
+        const { result: nextHook } = renderHook(() =>
+            useBattleSystem({ quizSessionId: 'session-new' })
+        );
+        await waitFor(() => expect(nextHook.current.isInitialized).toBe(true));
+        expect(nextHook.current.battleState.isActive).toBe(false);
+        expect(nextHook.current.battleState.heroHp).toBe(nextHook.current.battleState.heroMaxHp);
     });
 });
