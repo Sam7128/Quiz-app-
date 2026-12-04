@@ -114,6 +114,18 @@ describe('useBattleSystem Hook', () => {
         const { result } = renderHook(() => useBattleSystem());
         await waitFor(() => expect(result.current.isInitialized).toBe(true));
 
+        const drainPresentationEvents = () => {
+            const events = [];
+            while (result.current.activePresentationEvent) {
+                const currentEvent = result.current.activePresentationEvent;
+                events.push(currentEvent);
+                act(() => {
+                    result.current.completePresentationEvent(currentEvent.eventId, 'ended');
+                });
+            }
+            return events;
+        };
+
         act(() => {
             result.current.startBattle();
         });
@@ -123,30 +135,49 @@ describe('useBattleSystem Hook', () => {
             act(() => {
                 result.current.triggerAnswer(true);
             });
+            drainPresentationEvents();
         }
 
         // 5th correct answer -> Skill Trigger
         act(() => {
             result.current.triggerAnswer(true);
         });
+        const fifthEvents = drainPresentationEvents();
 
         expect(result.current.battleState.streak).toBe(5);
+        expect(fifthEvents.some((event) => event.kind === 'skill_cast')).toBe(true);
     });
 
     it('should NOT trigger skill at 6 streak', async () => {
         const { result } = renderHook(() => useBattleSystem());
         await waitFor(() => expect(result.current.isInitialized).toBe(true));
-        
+
+        const drainPresentationEvents = () => {
+            const events = [];
+            while (result.current.activePresentationEvent) {
+                const currentEvent = result.current.activePresentationEvent;
+                events.push(currentEvent);
+                act(() => {
+                    result.current.completePresentationEvent(currentEvent.eventId, 'ended');
+                });
+            }
+            return events;
+        };
+
         act(() => result.current.startBattle());
 
-        // Reach 5 (trigger skill)
-        for (let i = 0; i < 5; i++) act(() => result.current.triggerAnswer(true));
+        // Reach 5 (trigger skill) and drain queued events
+        for (let i = 0; i < 5; i++) {
+            act(() => result.current.triggerAnswer(true));
+            drainPresentationEvents();
+        }
 
         // Reach 6
         act(() => result.current.triggerAnswer(true));
+        const sixthEvents = drainPresentationEvents();
 
         expect(result.current.battleState.streak).toBe(6);
-        expect(result.current.battleState.streak).toBe(6);
+        expect(sixthEvents.some((event) => event.kind === 'skill_cast')).toBe(false);
     });
 
     it('should reset battle counters for a new chunk', async () => {
@@ -165,27 +196,25 @@ describe('useBattleSystem Hook', () => {
         expect(result.current.battleState.questionsAnswered).toBe(0);
     });
 
-    it('should reset streak and questionsAnswered when game mode is turned ON mid-chunk', async () => {
+    it('should reset seeded streak, questionsAnswered, and monsterHp when starting battle mid-chunk (Game Mode ON)', async () => {
         const { result } = renderHook(() => useBattleSystem());
         await waitFor(() => expect(result.current.isInitialized).toBe(true));
-        
-        // When game mode is turned ON in App, it calls startBattle()
+
+        act(() => result.current.startBattle());
+        act(() => result.current.triggerAnswer(true));
+        act(() => result.current.triggerAnswer(true));
+
+        expect(result.current.battleState.streak).toBe(2);
+        expect(result.current.battleState.questionsAnswered).toBe(2);
+        expect(result.current.battleState.monsterHp).toBeLessThan(result.current.battleState.monsterMaxHp);
+
+        // When game mode is turned ON mid-chunk, App calls startBattle()
         act(() => result.current.startBattle());
 
         expect(result.current.battleState.isActive).toBe(true);
         expect(result.current.battleState.streak).toBe(0);
         expect(result.current.battleState.questionsAnswered).toBe(0);
-    });
-
-    it('should reset streak and questionsAnswered when starting battle mid-chunk (Game Mode ON)', async () => {
-        const { result } = renderHook(() => useBattleSystem());
-        await waitFor(() => expect(result.current.isInitialized).toBe(true));
-        
-        act(() => result.current.startBattle());
-        
-        expect(result.current.battleState.streak).toBe(0);
-        expect(result.current.battleState.questionsAnswered).toBe(0);
-        expect(result.current.battleState.isActive).toBe(true);
+        expect(result.current.battleState.monsterHp).toBe(result.current.battleState.monsterMaxHp);
     });
 
     it('應能在 100ms 內快速答題觸發多次寫入，驗證狀態依序序列化寫入，且簽名與資料保持一致', async () => {

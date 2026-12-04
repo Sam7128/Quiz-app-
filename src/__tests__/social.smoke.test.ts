@@ -69,15 +69,23 @@ const mock = vi.hoisted(() => {
       const { p_challenge_id, p_score } = params;
       const challenge = state.challenges.find((c) => c.id === p_challenge_id);
       if (challenge && typeof p_score === 'number') {
+        if (challenge.status !== 'active') {
+          return { error: { message: 'Challenge is not active', code: '22023' } };
+        }
+        if (challenge.current_turn !== state.currentUserId) {
+          return { error: { message: 'Not your turn', code: '42501' } };
+        }
+
         if (state.currentUserId === challenge.challenger_id) {
           challenge.challenger_score = p_score;
         } else if (state.currentUserId === challenge.opponent_id) {
           challenge.opponent_score = p_score;
         }
 
-        // 如果雙方都交了分數，更新為 completed
+        // 如果雙方都交了分數，更新為 completed；否則輪轉 current_turn
         if (challenge.challenger_score !== null && challenge.opponent_score !== null) {
           challenge.status = 'completed';
+          challenge.current_turn = null;
           if (challenge.challenger_score > challenge.opponent_score) {
             challenge.winner_id = challenge.challenger_id;
           } else if (challenge.opponent_score > challenge.challenger_score) {
@@ -85,6 +93,11 @@ const mock = vi.hoisted(() => {
           } else {
             challenge.winner_id = null;
           }
+        } else {
+          challenge.current_turn =
+            state.currentUserId === challenge.challenger_id
+              ? challenge.opponent_id
+              : challenge.challenger_id;
         }
       }
     }

@@ -7,7 +7,9 @@ import { ThemeProvider } from '../../contexts/ThemeContext';
 const mockAuth = {
   user: null,
   loading: false,
-  signOut: vi.fn().mockResolvedValue(undefined)
+  signOut: vi.fn().mockResolvedValue(undefined),
+  signInWithPassword: vi.fn().mockResolvedValue({ error: null }),
+  signUp: vi.fn().mockResolvedValue({ error: null }),
 };
 
 const mockRepository = {

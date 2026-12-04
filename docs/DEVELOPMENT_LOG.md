@@ -1,5 +1,55 @@
 # Development Log
 
+## 2026-12-05 [Challenge Closure Archive] 紅隊修復驗證與 OpenSpec 歸檔
+- `challenge-closure-and-test-hygiene` 經 `openspec list`/`openspec status` 確認完成後，完整歸檔至 `openspec/changes/archive/2026-12-05-challenge-closure-and-test-hygiene/`；`audit_reports/audit_inquisitor_Q7M9.md` 與 `audit_reports/audit_inquisitor_R4X8.md` 均保留。
+- 最終驗證：TypeScript、Vite Build、Knip、戰鬥資產檢查通過；Vitest 76 檔／578 項全通過；`security_hardening` E2E 5/5 通過。
+- `supabase_challenge_rls_and_rpc_v2.sql` 已部署至 Supabase，Anon RPC/RLS 實機探針通過。
+
+## 2026-12-04 [Challenge Closure Audit Remediation] 依兩份獨立紅隊審計報告 (`Q7M9` & `R4X8`) 修復全部真實缺陷
+### 🔒 修復範圍與驗證結果
+- **前端狀態機與離頁防護 (`hooks/useQuizEngine.ts`, `components/AppContent.tsx`, `components/AppSessionContainer.tsx`)**：
+  - `handleExitQuiz()` 加入 `isExitingRef.current` 對持久化與 `auto_finish` `useEffect` 的阻斷，並在 `quizState.isFinished` 為真時同步清除 `localStorage` 快照與重置 `quizState`，消除離開已完賽／已放棄挑戰後重複觸發 `submit_challenge_score` RPC 與復活失敗快照的幽靈路徑。
+  - `AppSessionContainer` `handleChallengeComplete` 依賴收斂為 `[submitScore]`。
+  - `AppContent` `QuizResult.onRetry`（「立即複習錯題」）補上 `confirmLeaveUnsubmittedChallenge()`，避免未送出挑戰成績被直接覆寫。
+- **Supabase RLS / Trigger / Staging 驗證腳本 (`docs/migrations/supabase_challenge_rls_and_rpc_v2.sql`, `services/challenges.ts`, `scripts/verifyChallengeRlsRpc.mjs`)**：
+  - 新增 `guard_challenges_direct_insert()` (`BEFORE INSERT`) 強制初值為 `pending`、空分數、空勝者與 `current_turn = opponent_id`；強化 `guard_challenges_direct_update()` 鎖死 `completed`/`cancelled` 終態並嚴格限制 `pending -> active`（僅 Opponent）與 `pending/active -> cancelled` 轉換；Rollback SQL 同步涵蓋新 trigger。
+  - `cancelChallenge` 補上 `.in('status', ['pending', 'active'])`。
+  - `scripts/verifyChallengeRlsRpc.mjs` 修正 `banks.title` 與 `questions.question`/`type` 欄位漂移、對齊 Opponent 先手契約、補測偽造 INSERT／越權自接／完賽後 CANCEL 被拒，並強化 `finally` 清理邏輯（支援 `SUPABASE_SERVICE_ROLE_KEY` 與無靜默失敗）。
+- **測試與 E2E 強化 (`e2e/security_hardening.spec.ts`, `src/__tests__/challengeLifecycleClosure.test.ts`, `src/__tests__/challengeUiClosure.test.tsx`)**：
+  - `security_hardening.spec.ts` Test 1 補入第 2 題故障注入驗證鎖釋放與可重試作答，Test 2 修正 mock `banks.title`。
+  - 補齊 `handleExitQuiz()` 離頁閉環測試、`AppContent` `onRetry` 確認守衛測試與 `QuizCard` 20 連點／異常解鎖整合測試。
+  - 實機 Staging 驗證：已於線上 Supabase 補齊 `challenges` 缺失欄位（`current_turn`、`winner_id`、`updated_at`）、清除分數 `DEFAULT 0` 並對齊 `challenges_status_check`；執行 `node --env-file=.env scripts/verifyChallengeRlsRpc.mjs --require-staging` 通過三角色 RLS、直連 INSERT/PATCH 阻斷、邊界 `0`/`10000`/`-1`/`10001`、同分重放冪等與兩回合閉環實機驗證（Exit 0）。
+
+## 2026-12-03 [Challenge Closure & Test Hygiene] `challenge-closure-and-test-hygiene` Group 1～7 實作與全量收斂
+### 🔒 完成好友挑戰全鏈路閉環、跨層解耦、測試淨化與過期資產清理
+- **變更目錄**：`openspec/changes/challenge-closure-and-test-hygiene/`
+- **實作範圍**：
+  - **Group 1（Supabase 挑戰 RLS/RPC）**：`docs/migrations/supabase_challenge_rls_and_rpc_v2.sql`、`docs/sql/submit_challenge_score.sql`、`scripts/verifyChallengeRlsRpc.mjs`（新增 `package.json` `verify:challenge-rls` script）。
+  - **Group 2 & 3（挑戰閉環與 UI 收斂）**：`SavedQuizProgress` 完賽待交分狀態、`useQuizEngine` 階段 A/B 隔離與 `retryChallengeSubmission()`、`AppSessionContainer` 單一 `useChallenges` 實例、移除假 UUID 挑戰入口、`ChallengeList` 視角修正、`QuizResult` 失敗重試 UI 與離開警示。
+  - **Group 4（跨層解耦）**：`Login.tsx` 改走 `AuthContext`、`ChallengeModal.tsx` 改走 `Social` props、`useCloudSessionSync` / `useUserSettings` 抽離、`KnowledgeGraphWorkspace.tsx` 改走 `useGraphStorage` 並以 `Set` 追蹤 `1000ms` `URL.revokeObjectURL` 計時器卸載清理。
+  - **Group 5（E2E 與單元測試修復）**：重寫 `security_audit.spec.ts`、`security_hardening.spec.ts` 消除假綠燈；修復 `useBattleSystem.test.ts`、`battle-flow.spec.ts`（V2 簽名鍵）、`autoAdvance.test.tsx`、`quizAudio.test.tsx`、`social.smoke.test.ts`。
+  - **Group 6（過期墊片／死碼／死成就／資產清理）**：
+    - 移除 KG V2 `fontWeight` 與 `bgOpacity` 雙寫（保留 `services/graphStorage.ts` 單向讀取遷移與 `migrated` 偵測，更新 `graphStorage.test.ts`）。
+    - 清理 `betaFeatures` feature flag（移除 `UserSettings.betaFeatures`、`AppHeader` `getNavItems`、`betaFeatureToggle.test.ts`、`e2e/knowledge-graph.spec.ts` seed）。
+    - 清理 6 個 Knip 漏抓孤兒函式（`translateGraphWarning`、`renameNoteKey`、`resetClassicNodeColors`、`mergeImportedQuestions`、`analyzeImportQuestions`、`getGraphById`）、11 個 `GraphErrorCode` 廢棄別名、`STORAGE_KEYS.SOUND_SETTINGS`、4 個零引用 CSS `@theme` token，刪除 `src/__tests__/setup.test.ts`。
+    - 精簡 `constants/achievements.ts` 至 4 個已實作成就，改寫 `src/__tests__/achievementPruning.test.tsx` 以 `unlockLocalAchievement` 播種過時 ID 驗證白名單過濾。
+    - 搬移 `public/battle/hero.png` → `e2e/fixtures/hero.png`，更新 `e2e/knowledge-graph.spec.ts` 路徑與移除 `scripts/validateBattleAssets.ts` 忽略名單，刪除 `public/generated-monster-demo.svg` 與 `public/sounds/attack_fireball.mp3`。
+- **品質與測試狀態**：
+  - `npx tsc --noEmit`：0 型別錯誤。
+  - `npm test -- --run`：76 檔、574 項測試全量通過。
+  - `npx -y knip --reporter compact`：0 孤兒報錯。
+  - `npx tsx scripts/validateBattleAssets.ts`：79 個註冊資產檢查通過。
+  - `npm run build`：建置成功。
+  - `node --check scripts/verifyChallengeRlsRpc.mjs`：語法檢查通過（因本地未設定 staging 環境變數，尚未連線執行 `--require-staging`）。
+  - `npx playwright test e2e/security_audit.spec.ts e2e/security_hardening.spec.ts e2e/battle-flow.spec.ts --reporter=list`：26 通過、4 跳過（Supabase REST RLS 測試因缺 `VITE_SUPABASE_URL`/`VITE_SUPABASE_ANON_KEY` 跳過）、0 失敗。
+  - `openspec validate challenge-closure-and-test-hygiene --strict`：通過。
+
+## 2026-12-03 [Plan Stress Test] `challenge-closure-and-test-hygiene`
+### 🧪 完成 Code-Grounded OpenSpec 壓力審查
+- 以唯讀方式交叉核對 proposal、design、tasks、5 份 delta specs 與引用的 SQL、React hooks/components、Vitest/Playwright 檔案；未執行測試。
+- 新增時間戳 stress-test report 與 Profile B benchmark；原 `stress-test-report.md` 和 `benchmark-harness.md` 保持原樣。
+- 審查結論為 `FIX-SPEC-FIRST`、Health Score 52/100（W=53）；施工前先處理挑戰列直接 PATCH 權限與完賽後 session 恢復，再補齊 staging gate、retry/rollback 契約。
+
 ## 2026-12-03 [P0 Audit Remediation] `p0-data-sync-and-session-hardening` 三份紅隊審計報告真實缺陷修復
 ### 🔧 修復 14 項經核實缺陷與 3 項偽綠燈測試
 - **跨帳號／並發同步與熔斷修復 (`services/cloudStorage.ts`, `services/cloudRepo.ts`, `services/analytics.ts`)**：

@@ -7,13 +7,17 @@ import { useConfirm } from '../hooks/useConfirm';
 import { Friendship, SharedBank } from '../types';
 import { ChallengeList } from './ChallengeList';
 import { ChallengeModal } from './ChallengeModal';
-import { useChallenges } from '../hooks/useChallenges';
+import type { UseChallengesReturn } from '../hooks/useChallenges';
 import { useQuiz } from '../contexts/QuizContext';
 import { generateUUID } from '../utils/uuid';
 import { createQuestionFingerprint } from '../utils/questionIdentity';
 import { acceptFriendRequest, getFriendsAndInbox, removeFriend, sendFriendRequest, setSharedBankStatus } from '../services/socialService';
 
-export const Social: React.FC = () => {
+interface SocialProps {
+  challengesState: UseChallengesReturn;
+}
+
+export const Social: React.FC<SocialProps> = ({ challengesState }) => {
   const { startChallengeQuiz } = useQuiz();
   const { user } = useAuth();
   const repository = useRepository();
@@ -33,8 +37,9 @@ export const Social: React.FC = () => {
     pendingCount,
     refresh: refreshChallenges,
     accept: acceptChallenge,
-    decline: declineChallenge
-  } = useChallenges(!!user);
+    decline: declineChallenge,
+    createChallenge
+  } = challengesState;
 
   useEffect(() => {
     if (user) {
@@ -340,6 +345,8 @@ export const Social: React.FC = () => {
       <ChallengeModal
         isOpen={isChallengeModalOpen}
         onClose={() => setIsChallengeModalOpen(false)}
+        friends={friends.filter((f) => f.status === 'accepted')}
+        onCreateChallenge={createChallenge}
         onChallengeSent={() => {
           refreshChallenges();
           setMessage({ type: 'success', text: '挑戰已發送！' });

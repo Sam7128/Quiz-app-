@@ -7,6 +7,7 @@ import {
   getBankFolderMap,
   getBanksMeta,
   getFolders,
+  nukeAllBanks,
   setCurrentBankId
 } from '../services/storage';
 import { IStorageRepository } from '../services/repository';
@@ -30,6 +31,7 @@ interface UseBankManagerReturn {
   handleEditingBankChange: (id: string) => void;
   handleToggleQuizBank: (id: string) => void;
   handleSelectAll: (selected: boolean) => void;
+  clearAllBanks: () => void;
 }
 
 export const useBankManager = ({
@@ -158,6 +160,10 @@ export const useBankManager = ({
     }
   }, [banks, dispatch]);
 
+  const clearAllBanks = useCallback(() => {
+    nukeAllBanks();
+  }, []);
+
   return {
     refreshBanksData,
     handleCreateFolder,
@@ -166,6 +172,7 @@ export const useBankManager = ({
     handleMoveBank,
     handleEditingBankChange,
     handleToggleQuizBank,
-    handleSelectAll
+    handleSelectAll,
+    clearAllBanks
   };
 };

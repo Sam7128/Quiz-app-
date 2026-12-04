@@ -50,7 +50,7 @@ const seedQuiz = async (page: Page, count: number): Promise<void> => {
     localStorage.setItem('mindspark_settings', JSON.stringify({ restBreakInterval: 0 }));
     localStorage.removeItem('mindspark_battle_state');
     localStorage.removeItem('mindspark_battle_state_v2');
-    localStorage.removeItem('mindspark_battle_state_v2_signature');
+    localStorage.removeItem('mindspark_battle_state_v2_sig');
   }, { questions });
 };
 

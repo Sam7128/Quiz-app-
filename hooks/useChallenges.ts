@@ -1,13 +1,14 @@
 import { useState, useEffect, useCallback, useRef } from 'react';
-import { 
-  getMyChallenges, 
-  acceptChallenge, 
+import {
+  getMyChallenges,
+  sendChallenge,
+  acceptChallenge,
   cancelChallenge,
   submitChallengeScore,
-  ChallengeWithDetails 
+  ChallengeWithDetails
 } from '../services/challenges';
 
-interface UseChallengesReturn {
+export interface UseChallengesReturn {
   challenges: ChallengeWithDetails[];
   loading: boolean;
   pendingCount: number;
@@ -15,9 +16,13 @@ interface UseChallengesReturn {
   accept: (challengeId: string) => Promise<boolean>;
   decline: (challengeId: string) => Promise<boolean>;
   submitScore: (challengeId: string, score: number) => Promise<boolean>;
+  createChallenge: (opponentId: string, bankId: string) => Promise<string | null>;
 }
 
-export const useChallenges = (isAuthenticated: boolean): UseChallengesReturn => {
+export const useChallenges = (
+  isAuthenticated: boolean,
+  currentUserId?: string
+): UseChallengesReturn => {
   const [challenges, setChallenges] = useState<ChallengeWithDetails[]>([]);
   const [loading, setLoading] = useState(true);
   const fetchSeqRef = useRef(0);
@@ -68,11 +73,22 @@ export const useChallenges = (isAuthenticated: boolean): UseChallengesReturn => 
     return success;
   }, [fetchChallenges]);
 
+  const createChallenge = useCallback(async (opponentId: string, bankId: string): Promise<string | null> => {
+    const challengeId = await sendChallenge(opponentId, bankId);
+    if (challengeId) {
+      await fetchChallenges();
+    }
+    return challengeId;
+  }, [fetchChallenges]);
+
   useEffect(() => {
     void fetchChallenges();
   }, [fetchChallenges]);
 
-  const pendingCount = challenges.filter(c => c.status === 'pending').length;
+  // ponytail: 移除 !currentUserId 降級分支，當所有呼叫端均傳入 currentUserId 後清理
+  const pendingCount = challenges.filter(
+    c => c.status === 'pending' && (!currentUserId || c.opponentId === currentUserId)
+  ).length;
 
   return {
     challenges,
@@ -81,6 +97,7 @@ export const useChallenges = (isAuthenticated: boolean): UseChallengesReturn => 
     refresh: fetchChallenges,
     accept,
     decline,
-    submitScore
+    submitScore,
+    createChallenge
   };
 };

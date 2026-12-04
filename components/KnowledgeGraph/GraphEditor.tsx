@@ -178,7 +178,6 @@ const GraphEditorInner: React.FC<GraphEditorInnerProps> = ({ graph, onBack, isMo
         progressiveHasChildren: progressiveExpandableNodeIds.has(n.id),
         progressiveBranchExpanded: expandedNodeIds.has(n.id),
         shapeType: (n.type as NodeShapeType) ?? 'concept',
-        bgOpacity,
         backgroundOpacity: bgOpacity,
         quickActions: n.type === 'sticky' ? undefined : {
           select: () => handleSelectNode(n.id),

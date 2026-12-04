@@ -364,6 +364,8 @@ export interface UseBattleSystemReturn {
   ) => boolean;
 }
 
+export type ChallengeSubmitStatus = 'idle' | 'submitting' | 'submitted' | 'failed';
+
 /** 進度持久化資料結構 */
 export interface SavedQuizProgress {
   bankIds: string[];
@@ -377,6 +379,9 @@ export interface SavedQuizProgress {
   startedAt?: number;
   accumulatedMs?: number;
   userAnswerMap?: Record<string, string | string[]>;
+  challengeId?: string;
+  isFinished?: boolean;
+  challengeSubmitStatus?: ChallengeSubmitStatus;
 }
 
 type PracticeChunkStatus = 'pending' | 'in_progress' | 'completed';
@@ -429,9 +434,6 @@ export interface ChunkDraftState {
 export interface UserSettings {
   restBreakInterval: number; // 0 = 關閉, 任意正整數 = 間隔
   autoAdvanceOnCorrect?: boolean;
-  betaFeatures?: {
-    knowledgeGraph: boolean;
-  };
 }
 
 export const DEFAULT_SETTINGS: UserSettings = {

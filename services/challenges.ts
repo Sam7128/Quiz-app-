@@ -29,6 +29,10 @@ export const sendChallenge = async (
 ): Promise<string | null> => {
   const { data: { user } } = await supabase.auth.getUser();
   if (!user) return null;
+  if (opponentId === user.id) {
+    console.error('Error sending challenge: cannot challenge yourself');
+    return null;
+  }
 
   const { data, error } = await supabase
     .from('challenges')
@@ -89,6 +93,7 @@ export const cancelChallenge = async (challengeId: string): Promise<boolean> => 
       updated_at: new Date().toISOString()
     })
     .eq('id', challengeId)
+    .in('status', ['pending', 'active'])
     .or(`challenger_id.eq.${user.id},opponent_id.eq.${user.id}`);
 
   if (error) {
@@ -159,6 +164,7 @@ export const getMyChallenges = async (): Promise<ChallengeWithDetails[]> => {
     updated_at: string;
   };
   const rows = (data || []) as ChallengeRow[];
+  if (rows.length === 0) return [];
 
   const userIds = [...new Set(rows.flatMap((c) => [c.challenger_id, c.opponent_id]))];
   const bankIds = [...new Set(rows.map((c) => c.bank_id))];

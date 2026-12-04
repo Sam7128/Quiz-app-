@@ -7,7 +7,7 @@ const StickyNoteNode: React.FC<NodeProps> = memo(({ id, data, selected }) => {
   const [isEditing, setIsEditing] = useState(false);
   const [text, setText] = useState((data.label || data.title || '') as string);
   const fontSize = (data.fontSize as FontSize | undefined) ?? 'md';
-  const isBold = data.bold === true || data.fontWeight === 'bold';
+  const isBold = data.bold === true;
   const textareaRef = useRef<HTMLTextAreaElement>(null);
 
   // Sync internal state when external data changes

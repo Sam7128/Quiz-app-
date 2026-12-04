@@ -17,7 +17,6 @@ export const STORAGE_KEYS = {
   STREAK: 'mindspark_streak',
   ACHIEVEMENTS: 'mindspark_achievements',
   AI_CONFIG: 'mindspark_ai_config',
-  SOUND_SETTINGS: 'mindspark_sound_settings',
   QUIZ_SESSION: 'mindspark_quiz_session',
   SETTINGS: 'mindspark_settings',
   RECENT_MISTAKES: 'mindspark_recent_mistakes',

@@ -2,9 +2,7 @@ import { describe, expect, it } from 'vitest';
 
 import type { Question } from '../../types';
 import {
-  analyzeImportQuestions,
   createImportedQuestion,
-  mergeImportedQuestions,
   planQuestionImport
 } from '../../utils/questionIdentity';
 
@@ -37,15 +35,19 @@ describe('question identity helpers', () => {
       },
     ];
 
-    const merged = mergeImportedQuestions(existing, [
-      {
-        id: 'external-42',
-        question: '新題目內容',
-        options: ['A', 'B'],
-        answer: 'B',
-        type: 'single',
-      },
-    ]);
+    const merged = planQuestionImport(
+      existing,
+      [
+        {
+          id: 'external-42',
+          question: '新題目內容',
+          options: ['A', 'B'],
+          answer: 'B',
+          type: 'single',
+        },
+      ],
+      'replace'
+    ).questions;
 
     expect(merged).toHaveLength(1);
     expect(merged[0].id).toBe('internal-1');
@@ -54,22 +56,26 @@ describe('question identity helpers', () => {
   });
 
   it('deduplicates imported payload by source key and keeps the latest version', () => {
-    const merged = mergeImportedQuestions([], [
-      {
-        id: 'external-7',
-        question: 'Q1',
-        options: ['A', 'B'],
-        answer: 'A',
-        type: 'single',
-      },
-      {
-        id: 'external-7',
-        question: 'Q1 updated',
-        options: ['A', 'B'],
-        answer: 'B',
-        type: 'single',
-      },
-    ]);
+    const merged = planQuestionImport(
+      [],
+      [
+        {
+          id: 'external-7',
+          question: 'Q1',
+          options: ['A', 'B'],
+          answer: 'A',
+          type: 'single',
+        },
+        {
+          id: 'external-7',
+          question: 'Q1 updated',
+          options: ['A', 'B'],
+          answer: 'B',
+          type: 'single',
+        },
+      ],
+      'replace'
+    ).questions;
 
     expect(merged).toHaveLength(1);
     expect(merged[0].question).toBe('Q1 updated');
@@ -77,7 +83,7 @@ describe('question identity helpers', () => {
   });
 
   it('analyzes import counts for pre-import summary', () => {
-    const analysis = analyzeImportQuestions(
+    const analysis = planQuestionImport(
       [
         {
           id: 'internal-1',
@@ -113,7 +119,7 @@ describe('question identity helpers', () => {
         },
       ],
       'merge'
-    );
+    ).analysis;
 
     expect(analysis).toEqual({
       rawCount: 3,

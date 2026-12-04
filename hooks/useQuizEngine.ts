@@ -4,7 +4,7 @@ import { createSpacedRepetitionItem, getDueQuestions, updateSpacedRepetition } f
 import { clearQuizSession, getQuizSession, saveQuizSession } from '../services/storage';
 import { getSharedBattlePersistence } from '../services/battle/battlePersistence';
 import { IStorageRepository } from '../services/repository';
-import { ChunkMeta, MistakeDetail, RecentMistakeSession, SavedQuizProgress } from '../types/battleTypes';
+import { ChallengeSubmitStatus, ChunkMeta, MistakeDetail, RecentMistakeSession, SavedQuizProgress } from '../types/battleTypes';
 
 const clearSharedBattleV2 = async (): Promise<void> => {
   let storage: Storage | null = null;
@@ -39,6 +39,7 @@ interface UseQuizEngineOptions {
   loading: boolean;
   toast: { warning: (message: string) => void };
   onChallengeStart?: (challengeId: string) => void;
+  onChallengeComplete?: (challengeId: string, score: number) => Promise<boolean>;
   onChunkComplete?: (payload: { chunkMeta: ChunkMeta; score: number; wrongQuestionIds: string[] }) => Promise<void> | void;
   onChunkDraftUpdate?: (payload: {
     currentQuestionIndex: number;
@@ -58,6 +59,7 @@ export const useQuizEngine = ({
   loading,
   toast,
   onChallengeStart,
+  onChallengeComplete,
   onChunkComplete,
   onChunkDraftUpdate,
   trackQuizCompletion
@@ -92,6 +94,9 @@ export const useQuizEngine = ({
   const accumulatedMsRef = useRef(0);
   const isExitingRef = useRef(false);
   const inFlightExitRef = useRef<Promise<boolean> | null>(null);
+  const [challengeSubmitStatus, setChallengeSubmitStatus] = useState<ChallengeSubmitStatus>('idle');
+  const inFlightChallengeSubmitRef = useRef<{ sessionId: string; promise: Promise<boolean> } | null>(null);
+  const challengeSubmittedSessionIdsRef = useRef<Set<string>>(new Set());
 
   const updateQuizSessionId = useCallback((nextId: string) => {
     quizSessionIdRef.current = nextId;
@@ -165,10 +170,15 @@ export const useQuizEngine = ({
   }, [quizState.isFinished, quizState.score, quizState.totalQuestions, quizState.wrongQuestionIds.length, repository, sessionStartTime, trackQuizCompletion]);
 
   useEffect(() => {
-    if (quizState.mode === 'chunked') {
+    if (quizState.mode === 'chunked' || isExitingRef.current) {
       return;
     }
-    if (quizState.activeQuestions.length > 0 && !quizState.isFinished) {
+    const keepPendingChallengeSnapshot =
+      quizState.mode === 'challenge' &&
+      Boolean(quizState.challengeId) &&
+      challengeSubmitStatus !== 'submitted';
+
+    if (quizState.activeQuestions.length > 0 && (!quizState.isFinished || keepPendingChallengeSnapshot)) {
       saveQuizSession({
         bankIds: sessionBankIds,
         questionIds: quizState.activeQuestions.map(q => String(q.id)),
@@ -181,11 +191,14 @@ export const useQuizEngine = ({
         startedAt: sessionStartTime ?? undefined,
         accumulatedMs: accumulatedMsRef.current + (sessionStartTime ? Math.max(0, Date.now() - sessionStartTime) : 0),
         userAnswerMap: quizState.userAnswerMap,
+        challengeId: quizState.challengeId,
+        isFinished: quizState.isFinished,
+        challengeSubmitStatus,
       });
     } else if (quizState.isFinished) {
       clearQuizSession();
     }
-  }, [quizSessionId, quizState, sessionBankIds, sessionStartTime]);
+  }, [challengeSubmitStatus, quizSessionId, quizState, sessionBankIds, sessionStartTime]);
 
   useEffect(() => {
     if (
@@ -229,19 +242,107 @@ export const useQuizEngine = ({
     })();
   }, [onChunkComplete, quizState, settleCurrentSession, toast]);
 
+  const submitChallengeResult = useCallback(async (
+    targetSessionId: string,
+    challengeId: string,
+    score: number
+  ): Promise<boolean> => {
+    if (!onChallengeComplete) return false;
+    if (challengeSubmittedSessionIdsRef.current.has(targetSessionId)) {
+      if (quizSessionIdRef.current === targetSessionId) {
+        setChallengeSubmitStatus('submitted');
+      }
+      return true;
+    }
+    if (inFlightChallengeSubmitRef.current && inFlightChallengeSubmitRef.current.sessionId === targetSessionId) {
+      return inFlightChallengeSubmitRef.current.promise;
+    }
+
+    if (quizSessionIdRef.current === targetSessionId) {
+      setChallengeSubmitStatus('submitting');
+    }
+
+    const submitPromise = (async (): Promise<boolean> => {
+      try {
+        const ok = await onChallengeComplete(challengeId, score);
+        if (ok) {
+          challengeSubmittedSessionIdsRef.current.add(targetSessionId);
+          if (quizSessionIdRef.current === targetSessionId) {
+            setChallengeSubmitStatus('submitted');
+            clearQuizSession();
+          }
+          return true;
+        }
+        if (quizSessionIdRef.current === targetSessionId) {
+          setChallengeSubmitStatus('failed');
+        }
+        return false;
+      } catch (err) {
+        console.warn('[QuizEngine] submitChallengeResult failed (fault-isolated):', err);
+        if (quizSessionIdRef.current === targetSessionId) {
+          setChallengeSubmitStatus('failed');
+        }
+        return false;
+      }
+    })();
+
+    inFlightChallengeSubmitRef.current = { sessionId: targetSessionId, promise: submitPromise };
+    try {
+      return await submitPromise;
+    } finally {
+      if (inFlightChallengeSubmitRef.current?.promise === submitPromise) {
+        inFlightChallengeSubmitRef.current = null;
+      }
+    }
+  }, [onChallengeComplete]);
+
+  const retryChallengeSubmission = useCallback(async (): Promise<boolean> => {
+    if (quizState.mode !== 'challenge' || !quizState.isFinished || !quizState.challengeId) {
+      return false;
+    }
+    return submitChallengeResult(quizSessionIdRef.current, quizState.challengeId, quizState.score);
+  }, [quizState.challengeId, quizState.isFinished, quizState.mode, quizState.score, submitChallengeResult]);
+
   useEffect(() => {
-    if (quizState.mode === 'chunked' || !quizState.isFinished || !sessionStartTime) return;
+    if (isExitingRef.current || quizState.mode === 'chunked' || !quizState.isFinished) return;
     const currentSessionId = quizSessionIdRef.current;
     if (lastAutoSettledSessionIdRef.current === currentSessionId) return;
     lastAutoSettledSessionIdRef.current = currentSessionId;
 
+    const isChallengeSession = quizState.mode === 'challenge' && Boolean(quizState.challengeId);
+    const challengeId = quizState.challengeId;
+    const score = quizState.score;
+
     void (async () => {
-      const settled = await settleCurrentSession('auto_finish');
-      if (!settled) {
-        toast?.warning?.('學習統計儲存失敗，請點擊「返回主頁」或「再試一次」補結算');
+      // Stage A: Study statistics settlement (fault-isolated from Stage B)
+      if (sessionStartTime) {
+        try {
+          const settled = await settleCurrentSession('auto_finish');
+          if (!settled) {
+            toast?.warning?.('學習統計儲存失敗，請點擊「返回主頁」或「再試一次」補結算');
+          }
+        } catch (err) {
+          console.warn('[QuizEngine] auto_finish stage A unexpected error:', err);
+          toast?.warning?.('學習統計儲存失敗，請點擊「返回主頁」或「再試一次」補結算');
+        }
+      }
+
+      // Stage B: Challenge score submission
+      if (isChallengeSession && challengeId && onChallengeComplete) {
+        await submitChallengeResult(currentSessionId, challengeId, score);
       }
     })();
-  }, [quizState.isFinished, quizState.mode, sessionStartTime, settleCurrentSession, toast]);
+  }, [
+    onChallengeComplete,
+    quizState.challengeId,
+    quizState.isFinished,
+    quizState.mode,
+    quizState.score,
+    sessionStartTime,
+    settleCurrentSession,
+    submitChallengeResult,
+    toast
+  ]);
 
   const restoreSession = useCallback(async (session: SavedQuizProgress) => {
     const ticket = ++requestTicketRef.current;
@@ -272,22 +373,37 @@ export const useQuizEngine = ({
               ? Math.max(0, session.savedAt - session.startedAt)
               : 0;
 
+        const restoredSessionId = session.sessionId ?? crypto.randomUUID();
+        const isRestoredChallengeFinished =
+          session.mode === 'challenge' &&
+          Boolean(session.isFinished) &&
+          Boolean(session.challengeId);
+
         setQuizState({
           currentQuestionIndex: safeIndex,
           score: safeScore,
           totalQuestions: restoredQuestions.length,
-          isFinished: false,
+          isFinished: isRestoredChallengeFinished,
           activeQuestions: restoredQuestions,
           mode: session.mode ?? 'random',
           wrongQuestionIds: safeWrongIds,
+          challengeId: session.challengeId,
           userAnswerMap: restoredAnswerMap
         });
         accumulatedMsRef.current = restoredAccumulatedMs;
         isExitingRef.current = false;
         lastAnsweredQuestionIndexRef.current = null;
         isProcessingRef.current = false;
-        lastAutoSettledSessionIdRef.current = null;
-        updateQuizSessionId(session.sessionId ?? crypto.randomUUID());
+        if (isRestoredChallengeFinished) {
+          statsSettledSessionIdsRef.current.add(restoredSessionId);
+          achievementsSettledSessionIdsRef.current.add(restoredSessionId);
+          lastAutoSettledSessionIdRef.current = restoredSessionId;
+          setChallengeSubmitStatus(session.challengeSubmitStatus === 'submitted' ? 'submitted' : 'failed');
+        } else {
+          lastAutoSettledSessionIdRef.current = null;
+          setChallengeSubmitStatus('idle');
+        }
+        updateQuizSessionId(restoredSessionId);
         setSessionStartTime(Date.now());
         onViewChange('quiz');
       } else {
@@ -432,6 +548,7 @@ export const useQuizEngine = ({
     lastAutoSettledSessionIdRef.current = null;
     lastAnsweredQuestionIndexRef.current = null;
     isProcessingRef.current = false;
+    setChallengeSubmitStatus('idle');
     const nextSessionId = (mode === 'chunked' && chunkMeta?.sessionId)
       ? `${chunkMeta.sessionId}:${chunkMeta.chunkIndex}`
       : crypto.randomUUID();
@@ -470,6 +587,7 @@ export const useQuizEngine = ({
     lastAnsweredQuestionIndexRef.current = null;
     isProcessingRef.current = false;
     lastAutoSettledSessionIdRef.current = null;
+    setChallengeSubmitStatus('idle');
     updateQuizSessionId(crypto.randomUUID());
     setSessionStartTime(Date.now());
     setCurrentSessionMistakes([]);
@@ -503,6 +621,21 @@ export const useQuizEngine = ({
 
       lastAnsweredQuestionIndexRef.current = null;
       isProcessingRef.current = false;
+      setChallengeSubmitStatus('idle');
+      updateQuizSessionId(crypto.randomUUID());
+      if (quizState.isFinished) {
+        clearQuizSession();
+        setQuizState({
+          currentQuestionIndex: 0,
+          score: 0,
+          totalQuestions: 0,
+          isFinished: false,
+          activeQuestions: [],
+          mode: 'random',
+          wrongQuestionIds: [],
+          userAnswerMap: {}
+        });
+      }
       onViewChange('dashboard');
       setCurrentSessionMistakes([]);
       return settled;
@@ -516,7 +649,7 @@ export const useQuizEngine = ({
         inFlightExitRef.current = null;
       }
     }
-  }, [banks, currentSessionMistakes, onViewChange, repository, sessionBankIds, settleCurrentSession, toast]);
+  }, [banks, currentSessionMistakes, onViewChange, quizState.isFinished, repository, sessionBankIds, settleCurrentSession, toast, updateQuizSessionId]);
 
   const startChallengeQuiz = useCallback(async (challengeId: string, bankId: string) => {
     const ticket = ++requestTicketRef.current;
@@ -552,6 +685,7 @@ export const useQuizEngine = ({
     lastAnsweredQuestionIndexRef.current = null;
     isProcessingRef.current = false;
     lastAutoSettledSessionIdRef.current = null;
+    setChallengeSubmitStatus('idle');
     updateQuizSessionId(crypto.randomUUID());
     setSessionStartTime(Date.now());
     onViewChange('quiz');
@@ -630,6 +764,8 @@ export const useQuizEngine = ({
     sessionBankIds,
     showResumePrompt,
     pendingSession,
+    challengeSubmitStatus,
+    retryChallengeSubmission,
     restoreSession,
     dismissResumePrompt,
     startQuiz,

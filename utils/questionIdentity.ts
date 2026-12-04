@@ -233,21 +233,6 @@ export const planQuestionImport = (
   };
 };
 
-export const mergeImportedQuestions = (
-  existingQuestions: Question[],
-  importedQuestions: Question[]
-): Question[] => {
-  return planQuestionImport(existingQuestions, importedQuestions, 'replace').questions;
-};
-
-export const analyzeImportQuestions = (
-  existingQuestions: Question[],
-  importedQuestions: Question[],
-  mode: ImportMode = 'replace'
-): ImportAnalysis => {
-  return planQuestionImport(existingQuestions, importedQuestions, mode).analysis;
-};
-
 export const ensureStableQuestionId = (question: Question): Question => {
   if (typeof question.id === 'string' && question.id.trim().length > 0) {
     return normalizeQuestionForPersistence(question);

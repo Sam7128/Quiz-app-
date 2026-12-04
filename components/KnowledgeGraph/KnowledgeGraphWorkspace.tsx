@@ -1,13 +1,13 @@
-import React, { useState, useCallback, useEffect } from 'react';
+import React, { useState, useCallback, useEffect, useRef } from 'react';
 import type { GraphDocument } from '@/types/graphTypes';
-import { GraphErrorCode, GraphWarningCode, GRAPH_LIMITS } from '@/types/graphTypes';
+import { GraphErrorCode, GRAPH_LIMITS } from '@/types/graphTypes';
 import { getGraphs, saveGraph, deleteGraph, createNewGraph, validateGraphName, saveGraphsRaw } from '@/services/graphStorage';
 import { useToast } from '@/contexts/ToastContext';
 import { GraphList } from './GraphList';
 import { GraphEditor } from './GraphEditor';
 import { useAuth } from '@/contexts/AuthContext';
 import { useConfirm } from '@/hooks/useConfirm';
-import { useGraphConflictResolver } from '@/hooks/useGraphStorage';
+import { useGraphConflictResolver, getRawGraphsBackup, clearAllGraphsStorage } from '@/hooks/useGraphStorage';
 import {
   syncGraphsToCloud,
   uploadGraphToCloud,
@@ -65,14 +65,6 @@ export function translateGraphError(code: GraphErrorCode): string {
   }
 }
 
-export function translateGraphWarning(code: GraphWarningCode): string {
-  switch (code) {
-    case GraphWarningCode.SIZE_APPROACHING_LIMIT:
-      return '圖表大小接近限制，請刪除部分資料';
-    default:
-      return '未知警示';
-  }
-}
 
 const KnowledgeGraphWorkspace: React.FC = () => {
   const [graphs, setGraphs] = useState<GraphDocument[]>([]);
@@ -82,6 +74,15 @@ const KnowledgeGraphWorkspace: React.FC = () => {
   const toast = useToast();
   const { user } = useAuth();
   const confirm = useConfirm();
+  const revokeTimersRef = useRef<Set<ReturnType<typeof setTimeout>>>(new Set());
+
+  useEffect(() => {
+    const timers = revokeTimersRef.current;
+    return () => {
+      timers.forEach((timerId) => clearTimeout(timerId));
+      timers.clear();
+    };
+  }, []);
 
   const safeLoadGraphs = useCallback(() => {
     try {
@@ -92,12 +93,26 @@ const KnowledgeGraphWorkspace: React.FC = () => {
     }
   }, []);
 
+  const loadLocalGraphsOrFail = useCallback((): GraphDocument[] | null => {
+    try {
+      const localList = getGraphs();
+      setGraphs(localList);
+      return localList;
+    } catch (err: unknown) {
+      console.error('Fatal error loading graphs:', err);
+      setFatalError(err);
+      setSyncing(false);
+      return null;
+    }
+  }, []);
+
   const resolveConflict = useGraphConflictResolver(confirm);
 
   // Sync and load lists
   const syncAndLoad = useCallback(async () => {
     setSyncing(true);
-    const localList = getGraphs();
+    const localList = loadLocalGraphsOrFail();
+    if (!localList) return;
     setGraphs(localList);
 
     if (!user) {
@@ -139,7 +154,7 @@ const KnowledgeGraphWorkspace: React.FC = () => {
     } finally {
       setSyncing(false);
     }
-  }, [user, resolveConflict, toast]);
+  }, [user, resolveConflict, toast, loadLocalGraphsOrFail]);
 
   // Load graphs on mount & sync when list is viewed
   useEffect(() => {
@@ -159,7 +174,8 @@ const KnowledgeGraphWorkspace: React.FC = () => {
       } else {
         const dirtyIds = getDirtyGraphs();
         if (dirtyIds.length > 0) {
-          const localList = getGraphs();
+          const localList = loadLocalGraphsOrFail();
+    if (!localList) return;
           toast.info('網路已恢復，正在背景同步未儲存的圖表...');
           Promise.all(
             dirtyIds.map(async (id) => {
@@ -184,7 +200,7 @@ const KnowledgeGraphWorkspace: React.FC = () => {
     return () => {
       window.removeEventListener('online', handleOnline);
     };
-  }, [user, selectedGraphId, syncAndLoad, safeLoadGraphs, toast]);
+  }, [user, selectedGraphId, syncAndLoad, safeLoadGraphs, toast, loadLocalGraphsOrFail]);
 
   const handleCreate = useCallback(() => {
     const newGraph = createNewGraph();
@@ -266,14 +282,18 @@ const KnowledgeGraphWorkspace: React.FC = () => {
         <div className="flex flex-col sm:flex-row gap-4 w-full justify-center">
           <button
             onClick={() => {
-              const raw = localStorage.getItem('mindspark_graphs') || '';
+              const raw = getRawGraphsBackup();
               const blob = new Blob([raw], { type: 'application/json' });
               const url = URL.createObjectURL(blob);
               const a = document.createElement('a');
               a.href = url;
               a.download = 'mindspark_backup.json';
               a.click();
-              URL.revokeObjectURL(url);
+              const timerId = setTimeout(() => {
+                URL.revokeObjectURL(url);
+                revokeTimersRef.current.delete(timerId);
+              }, 1000);
+              revokeTimersRef.current.add(timerId);
             }}
             className="px-6 py-2.5 bg-blue-600 hover:bg-blue-700 active:bg-blue-800 text-white font-medium rounded-xl text-sm transition-all shadow-sm transform hover:-translate-y-0.5"
           >
@@ -281,7 +301,7 @@ const KnowledgeGraphWorkspace: React.FC = () => {
           </button>
           <button
             onClick={() => {
-              localStorage.removeItem('mindspark_graphs');
+              clearAllGraphsStorage();
               window.location.reload();
             }}
             className="px-6 py-2.5 bg-red-600 hover:bg-red-700 active:bg-red-800 text-white font-medium rounded-xl text-sm transition-all shadow-sm transform hover:-translate-y-0.5"

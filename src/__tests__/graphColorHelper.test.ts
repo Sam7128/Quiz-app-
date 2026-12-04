@@ -1,30 +1,10 @@
 import { describe, expect, it } from 'vitest';
 import type { Edge as RFEdge, Node as RFNode } from '@xyflow/react';
-import { applyGraphThemePreset, resetClassicNodeColors } from '@/utils/graphColorHelper';
+import { applyGraphThemePreset } from '@/utils/graphColorHelper';
 
 function node(id: string, title: string, color: string, type: RFNode['type'] = 'concept', extra: Record<string, unknown> = {}): RFNode {
   return { id, position: { x: 0, y: 0 }, type, data: { title, color, fontSize: 'md', ...extra } };
 }
-
-describe('resetClassicNodeColors', () => {
-  it('uses BFS depth and preserves custom and sticky colors', () => {
-    const nodes = [
-      node('root', 'Root', '#EF4444'),
-      node('child', 'Child', '#3B82F6'),
-      node('custom', 'Custom', '#123456', 'concept', { customColor: true }),
-      node('sticky', 'Note', '#fef08a', 'sticky'),
-    ];
-    const edges: RFEdge[] = [
-      { id: 'e1', source: 'root', target: 'child' },
-      { id: 'e2', source: 'child', target: 'custom' },
-    ];
-    const result = resetClassicNodeColors(nodes, edges);
-    expect(result.find((item) => item.id === 'root')?.data.color).toBe('#3B82F6');
-    expect(result.find((item) => item.id === 'child')?.data.color).toBe('#10B981');
-    expect(result.find((item) => item.id === 'custom')?.data.color).toBe('#123456');
-    expect(result.find((item) => item.id === 'sticky')?.data.color).toBe('#fef08a');
-  });
-});
 
 describe('applyGraphThemePreset', () => {
   it('colors each top-level branch consistently and leaves image/sticky nodes unchanged', () => {

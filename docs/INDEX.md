@@ -1,6 +1,6 @@
 # Docs Index
 
-- Updated: `2026-12-03 16:25`
+- Updated: `2026-12-05 00:22`
 - Purpose: quick archive routing for reports, checkpoints, handoffs, and other non-source docs.
 
 ## archive
@@ -9,9 +9,9 @@
 - `archive/verify_prompt_r2.md` - tasks.md
 
 ## audits
+- `audits/2026-12-02-forensic-audit-fact-check.md` - MindSpark 法醫審計「逐項真偽查核 + 可改進處」報告
 - `audits/2026-12-02-full-forensic-audit-and-battle-upgrade-plan.md` - MindSpark 全專案深度法醫審計報告與分階段戰鬥重造計劃
-- `audits/2026-12-02-full-forensic-audit-verification.md` - 全專案法醫審計報告核實：程式證據、錯誤／誇大項與改善順序
-- `audits/2026-12-02-forensic-audit-fact-check.md` - 法醫審計逐項真偽查核：7 處誤判修正、5 項新缺陷與 ROI 修復順序
+- `audits/2026-12-02-full-forensic-audit-verification.md` - MindSpark 全專案法醫審計報告核實
 - `audits/knowledge-graph-v2-upgrade/audit-defects-report.md` - 審計缺陷報告：knowledge-graph-v2-upgrade
 - `audits/knowledge-graph-v2-upgrade/AUDIT_REPORT.md` - 🔍 知識圖譜 V2 升級 — 獨立最終審計缺陷報告
 - `audits/knowledge-graph-v2-upgrade/README.md` - Knowledge Graph V2 審計封存

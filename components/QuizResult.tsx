@@ -1,7 +1,8 @@
 import React, { useState } from 'react';
-import { RotateCcw, Home, CheckCircle, ChevronDown, ChevronUp, AlertCircle, XCircle } from 'lucide-react';
+import { RotateCcw, Home, CheckCircle, ChevronDown, ChevronUp, AlertCircle, XCircle, Trophy, RefreshCw } from 'lucide-react';
 import { motion, AnimatePresence } from 'framer-motion';
 import { Question } from '../types';
+import type { ChallengeSubmitStatus } from '../types/battleTypes';
 import { isMultipleAnswer } from '../utils/typeGuards';
 
 interface QuizResultProps {
@@ -12,6 +13,10 @@ interface QuizResultProps {
   onRestart: () => void | Promise<void>;
   onHome: () => void | Promise<void>;
   userAnswerMap?: Record<string, string | string[]>;
+  challengeId?: string;
+  challengeSubmitStatus?: ChallengeSubmitStatus;
+  onRetryChallengeSubmit?: () => Promise<boolean> | void;
+  onReturnToSocial?: () => void | Promise<void>;
 }
 
 export const QuizResult: React.FC<QuizResultProps> = ({
@@ -21,10 +26,14 @@ export const QuizResult: React.FC<QuizResultProps> = ({
   onRetry,
   onRestart,
   onHome,
-  userAnswerMap
+  userAnswerMap,
+  challengeId,
+  challengeSubmitStatus,
+  onRetryChallengeSubmit,
+  onReturnToSocial
 }) => {
   const [showMistakes, setShowMistakes] = useState(false);
-  const percentage = Math.round((score / totalQuestions) * 100);
+  const percentage = totalQuestions > 0 ? Math.round((score / totalQuestions) * 100) : 0;
 
   return (
     <div className="max-w-2xl mx-auto text-center pt-10 px-4">
@@ -34,11 +43,54 @@ export const QuizResult: React.FC<QuizResultProps> = ({
         </div>
 
         <h2 className="text-2xl font-bold text-slate-800 dark:text-white mb-2">測驗完成！</h2>
-        <p className="text-slate-500 dark:text-slate-400 mb-8">
+        <p className="text-slate-500 dark:text-slate-400 mb-6">
           你在 {totalQuestions} 題中答對了 {score} 題
         </p>
 
+        {challengeId && (
+          <div className="mb-6 max-w-sm mx-auto">
+            {challengeSubmitStatus === 'submitting' && (
+              <div className="p-3 rounded-xl bg-brand-50 dark:bg-brand-900/20 border border-brand-200 dark:border-brand-800 text-brand-700 dark:text-brand-300 text-sm font-medium flex items-center justify-center gap-2">
+                <RefreshCw size={16} className="animate-spin" />
+                正在提交挑戰成績...
+              </div>
+            )}
+            {challengeSubmitStatus === 'submitted' && (
+              <div className="p-3 rounded-xl bg-emerald-50 dark:bg-emerald-900/20 border border-emerald-200 dark:border-emerald-800 text-emerald-700 dark:text-emerald-300 text-sm font-medium flex items-center justify-center gap-2">
+                <CheckCircle size={16} />
+                挑戰成績已送出！
+              </div>
+            )}
+            {challengeSubmitStatus === 'failed' && (
+              <div className="p-4 rounded-xl bg-red-50 dark:bg-red-900/20 border border-red-200 dark:border-red-800 space-y-3">
+                <p className="text-sm font-medium text-red-700 dark:text-red-300 flex items-center justify-center gap-2">
+                  <AlertCircle size={16} />
+                  挑戰成績送出失敗，請重試
+                </p>
+                {onRetryChallengeSubmit && (
+                  <button
+                    type="button"
+                    onClick={() => void onRetryChallengeSubmit()}
+                    className="w-full flex items-center justify-center gap-2 bg-red-600 text-white py-2.5 rounded-lg font-medium hover:bg-red-700 transition-colors"
+                  >
+                    <RefreshCw size={16} /> 重試送出成績
+                  </button>
+                )}
+              </div>
+            )}
+          </div>
+        )}
+
         <div className="space-y-3 max-w-sm mx-auto">
+          {challengeId && onReturnToSocial && (
+            <button
+              type="button"
+              onClick={() => void onReturnToSocial()}
+              className="w-full flex items-center justify-center gap-2 bg-indigo-600 text-white py-3 rounded-xl font-medium hover:bg-indigo-500 transition-colors shadow-md shadow-indigo-200 dark:shadow-none"
+            >
+              <Trophy size={18} /> 返回好友挑戰
+            </button>
+          )}
           {wrongQuestions.length > 0 && (
             <>
               <button

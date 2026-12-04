@@ -15,7 +15,8 @@
     "test:unit": "vitest",
     "test:e2e": "playwright test",
     "battle:prepare": "node --experimental-strip-types scripts/prepareBattleVisualAssets.ts",
-    "battle:assets": "node --experimental-strip-types scripts/validateBattleAssets.ts"
+    "battle:assets": "node --experimental-strip-types scripts/validateBattleAssets.ts",
+    "verify:challenge-rls": "node scripts/verifyChallengeRlsRpc.mjs"
   },
   "dependencies": {
     "@google/generative-ai": "^0.24.1",

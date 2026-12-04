@@ -34,9 +34,6 @@ const mediaExtensions = new Set([
   '.png', '.webp', '.jpg', '.jpeg', '.avif', '.webm', '.mp3', '.ogg', '.wav',
 ]);
 
-// Knowledge-graph E2E uses the original hero file as an upload fixture, not runtime media.
-const ignoredMedia = new Set(['/battle/hero.png']);
-
 const fail = (errors: string[], asset: BattleAssetEntry | null, rule: string, detail: string): void => {
   const id = asset ? ` [${asset.id}]` : '';
   errors.push(`${id} ${rule}: ${detail}`);
@@ -161,7 +158,6 @@ const validateRegistry = (): string[] => {
 
   for (const media of collectMedia(battleRoot)) {
     const publicPath = `/${relative(publicRoot, media).replaceAll(String.fromCharCode(92), '/')}`;
-    if (ignoredMedia.has(publicPath)) continue;
     if (!registeredSources.has(publicPath)) {
       fail(errors, null, 'orphan', `${basename(media)} is not registered`);
     }

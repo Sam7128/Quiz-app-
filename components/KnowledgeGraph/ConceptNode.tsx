@@ -17,7 +17,6 @@ interface ConceptNodeExtraData extends GraphNodeData {
   expandLevel?: number; // 0=L1, 1=L2, 2=L3
   shapeType?: NodeShapeType;
   backgroundOpacity?: BackgroundOpacity;
-  bgOpacity?: BackgroundOpacity | 'opaque';
   progressiveHasChildren?: boolean;
   progressiveBranchExpanded?: boolean;
   quickActions?: NodeQuickActions;
@@ -40,10 +39,10 @@ const ConceptNode: React.FC<NodeProps> = memo(({ data, selected }) => {
   const readingMode = nodeData.readingMode ?? 'expand-all';
   const expandLevel = nodeData.expandLevel ?? 0;
   const shapeType = isNodeShapeType(nodeData.shapeType) ? nodeData.shapeType : 'concept';
-  const isSolid = nodeData.backgroundOpacity === 'solid' || (nodeData.backgroundOpacity === undefined && nodeData.bgOpacity === 'opaque');
+  const isSolid = nodeData.backgroundOpacity === 'solid';
   const solidColor = getSolidColor(nodeData.color || '#3B82F6');
   const isDiamond = shapeType === 'diamond';
-  const titleWeight = nodeData.bold === true || nodeData.fontWeight === 'bold' ? 'font-bold' : 'font-semibold';
+  const titleWeight = nodeData.bold === true ? 'font-bold' : 'font-semibold';
 
   // In expand-all mode: show everything. In progressive: show based on expandLevel
   const showDefinition = readingMode === 'expand-all' || expandLevel >= 1;

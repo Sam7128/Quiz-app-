@@ -1,7 +1,6 @@
 import React, { useReducer, useCallback, useEffect, useRef, useState } from 'react';
 import type { User } from '@supabase/supabase-js';
 import { AppView, BankMetadata } from '../types';
-import { nukeAllBanks, saveGameMode } from '../services/storage';
 import { useRepository } from '../contexts/RepositoryContext';
 import { useToast } from '../contexts/ToastContext';
 import { useConfirm } from '../hooks/useConfirm';
@@ -10,12 +9,10 @@ import { useAchievementTracker } from '../hooks/useAchievementTracker';
 import { useBankManager } from '../hooks/useBankManager';
 import { useAppDataLoader } from '../hooks/useAppDataLoader';
 import { useChunkedPractice } from '../hooks/useChunkedPractice';
+import { useChallenges } from '../hooks/useChallenges';
+import { useCloudSessionSync } from '../hooks/useCloudSessionSync';
+import { useUserSettings } from '../hooks/useUserSettings';
 import { ChunkMeta } from '../types/battleTypes';
-import {
-  syncLocalPracticeSessions,
-  hydrateCloudSpacedRepetition,
-  retryDirtySpacedRepetition
-} from '../services/cloudStorage';
 import { AppContent } from './AppContent';
 import { initialAppState, appReducer } from '../reducers/appReducer';
 
@@ -41,11 +38,7 @@ export const AppSessionContainer: React.FC<AppSessionContainerProps> = ({
     guestMode
   });
   const [isCreatingChunkSession, setIsCreatingChunkSession] = useState(false);
-  const syncedUserIdRef = useRef<string | null>(null);
-  const activeUserIdRef = useRef<string | null>(user?.id ?? null);
-  activeUserIdRef.current = user?.id ?? null;
-  const toastRef = useRef(toast);
-  toastRef.current = toast;
+  const { saveGameMode } = useUserSettings();
 
   // Data State
   const [mistakeLog, setMistakeLog] = useState(repository.getMistakeLog());
@@ -94,6 +87,14 @@ export const AppSessionContainer: React.FC<AppSessionContainerProps> = ({
     chunkedPracticeRef.current?.updateChunkDraft(payload);
   }, []);
 
+  const challengesState = useChallenges(!!user, user?.id);
+
+  const { submitScore } = challengesState;
+
+  const handleChallengeComplete = useCallback(async (challengeId: string, score: number): Promise<boolean> => {
+    return submitScore(challengeId, score);
+  }, [submitScore]);
+
   const quizEngine = useQuizEngine({
     banks: appState.banks,
     selectedQuizBankIds: appState.selectedQuizBankIds,
@@ -102,6 +103,7 @@ export const AppSessionContainer: React.FC<AppSessionContainerProps> = ({
     onViewChange: handleViewChange,
     loading: false,
     toast,
+    onChallengeComplete: handleChallengeComplete,
     onChunkComplete: handleChunkComplete,
     onChunkDraftUpdate: handleChunkDraftUpdate,
     trackQuizCompletion
@@ -135,54 +137,15 @@ export const AppSessionContainer: React.FC<AppSessionContainerProps> = ({
     loadActiveSessions: chunkedPractice.loadActiveSessions,
   };
 
-  const userId = user?.id ?? null;
+  const handlePracticeSessionsSynced = useCallback(async () => {
+    await chunkedPracticeRef.current?.loadActiveSessions();
+  }, []);
 
-  useEffect(() => {
-    if (!userId) {
-      syncedUserIdRef.current = null;
-      return;
-    }
-    if (syncedUserIdRef.current === userId) return;
-    syncedUserIdRef.current = userId;
-
-    let cancelled = false;
-    const expectedUserId = userId;
-
-    void hydrateCloudSpacedRepetition({
-      expectedUserId,
-      isCancelled: () => cancelled
-    })
-      .then(() => {
-        if (cancelled) return 0;
-        return retryDirtySpacedRepetition({
-          expectedUserId,
-          isCancelled: () => cancelled
-        });
-      })
-      .catch((err) => {
-        console.warn('[AppSessionContainer] SM-2 hydrate/retry failed:', err);
-      });
-
-    void syncLocalPracticeSessions({
-      expectedUserId,
-      isCancelled: () => cancelled
-    }).then(async (result) => {
-      if (cancelled || activeUserIdRef.current !== expectedUserId) return;
-      if (result.uploaded > 0) {
-        toastRef.current.success(`已同步 ${result.uploaded} 筆分階段練習到雲端`);
-      }
-      if (result.dirty > 0) {
-        toastRef.current.warning(`有 ${result.dirty} 筆分階段練習待重試同步`);
-      }
-      await chunkedPracticeRef.current?.loadActiveSessions();
-    }).catch((err) => {
-      console.warn('[AppSessionContainer] Practice session sync failed:', err);
-    });
-
-    return () => {
-      cancelled = true;
-    };
-  }, [userId]);
+  useCloudSessionSync({
+    userId: user?.id ?? null,
+    toast,
+    onPracticeSessionsSynced: handlePracticeSessionsSynced
+  });
 
   const handleCreateChunkSession = useCallback(async (chunkSize: number) => {
     setIsCreatingChunkSession(true);
@@ -219,20 +182,16 @@ export const AppSessionContainer: React.FC<AppSessionContainerProps> = ({
     await chunkedPractice.startNextChunk(summary.sessionId);
   }, [chunkedPractice]);
 
-  const startQuizByBank = useCallback(async (bankId: string, mode: 'challenge' | 'normal' = 'normal') => {
+  const startQuizByBank = useCallback(async (bankId: string) => {
     dispatch({ type: 'set_selected_bank_ids', bankIds: [bankId] });
-    if (mode === 'challenge') {
-      await quizEngine.startChallengeQuiz(crypto.randomUUID(), bankId);
-    } else {
-      await quizEngine.startQuiz(20, 'random', undefined, [bankId]);
-    }
+    await quizEngine.startQuiz(20, 'random', undefined, [bankId]);
   }, [dispatch, quizEngine]);
 
   const handleToggleGameMode = useCallback(() => {
     const nextGameMode = !appState.gameMode;
     saveGameMode(nextGameMode);
     dispatch({ type: 'set_game_mode', gameMode: nextGameMode });
-  }, [appState.gameMode]);
+  }, [appState.gameMode, saveGameMode]);
 
   const handleSystemNuke = useCallback(async () => {
     if (!await confirmDialog({ title: '🚨 警告', message: '這將會剷除所有本地題庫、資料夾與設定！此動作極度危險且無法復原。確定要執行嗎？' })) return;
@@ -246,7 +205,7 @@ export const AppSessionContainer: React.FC<AppSessionContainerProps> = ({
       }
     }
 
-    nukeAllBanks();
+    bankManager.clearAllBanks();
     repository.clearMistakes();
     repository.clearSpacedRepetition();
 
@@ -307,6 +266,7 @@ export const AppSessionContainer: React.FC<AppSessionContainerProps> = ({
         trackQuizCompletion,
         startQuizByBank
       }}
+      challengesState={challengesState}
       chunkedPractice={{
         activeSessions: chunkedPractice.activeSessions,
         chunkSizeOptions: chunkedPractice.chunkSizeOptions,

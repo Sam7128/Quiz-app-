@@ -52,7 +52,6 @@ export interface GraphNodeData {
   fontSize: FontSize;
   label?: string;
   bold?: boolean;
-  fontWeight?: 'normal' | 'bold';
   /** true when the user explicitly selected a custom palette color. */
   customColor?: boolean;
   imageUrl?: string;
@@ -82,8 +81,6 @@ export interface GraphViewState {
   zoom: number;
   panX: number;
   panY: number;
-  /** @deprecated v2 view-state field. Use GraphDocument.backgroundOpacity. */
-  bgOpacity?: BackgroundOpacity | 'opaque';
 }
 
 export interface GraphDocument {
@@ -107,7 +104,6 @@ export const DEFAULT_VIEW_STATE: GraphViewState = {
   zoom: 1,
   panX: 0,
   panY: 0,
-  bgOpacity: 'translucent',
 };
 
 export const DEFAULT_NODE_COLORS = [
@@ -141,32 +137,6 @@ export enum GraphErrorCode {
   INVALID_IMAGE_URL_PROTOCOL = 'INVALID_IMAGE_URL_PROTOCOL',
   IMAGE_DATA_TOO_LARGE = 'IMAGE_DATA_TOO_LARGE',
   INVALID_IMAGE_DATA = 'INVALID_IMAGE_DATA',
-
-  /* Compatibility aliases intentionally share the canonical error values. */
-  /* eslint-disable @typescript-eslint/no-duplicate-enum-values */
-  /** @deprecated Use MAX_GRAPHS_EXCEEDED. */
-  MAX_GRAPHS_LIMIT = 'MAX_GRAPHS_EXCEEDED',
-  /** @deprecated Use MAX_NODES_EXCEEDED. */
-  MAX_NODES_LIMIT = 'MAX_NODES_EXCEEDED',
-  /** @deprecated Use MAX_EDGES_EXCEEDED. */
-  MAX_EDGES_LIMIT = 'MAX_EDGES_EXCEEDED',
-  /** @deprecated Use MAX_STICKY_EXCEEDED. */
-  MAX_STICKY_LIMIT = 'MAX_STICKY_EXCEEDED',
-  /** @deprecated Use TITLE_TOO_LONG. */
-  NODE_TITLE_TOO_LONG = 'TITLE_TOO_LONG',
-  /** @deprecated Use DEFINITION_TOO_LONG. */
-  NODE_DEF_TOO_LONG = 'DEFINITION_TOO_LONG',
-  /** @deprecated Use DETAILS_TOO_LONG. */
-  NODE_DETAILS_TOO_LONG = 'DETAILS_TOO_LONG',
-  /** @deprecated Use NOTES_TOO_LONG. */
-  NOTE_CONTENT_TOO_LONG = 'NOTES_TOO_LONG',
-  /** @deprecated Use SAVE_ERROR. */
-  SAVE_FAILED = 'SAVE_ERROR',
-  /** @deprecated Use DELETE_NOT_FOUND. */
-  GRAPH_NOT_FOUND = 'DELETE_NOT_FOUND',
-  /** @deprecated Use DELETE_ERROR. */
-  DELETE_FAILED = 'DELETE_ERROR',
-  /* eslint-enable @typescript-eslint/no-duplicate-enum-values */
 }
 
 export enum GraphWarningCode {

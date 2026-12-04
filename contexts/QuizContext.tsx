@@ -1,15 +1,15 @@
 import React, { createContext, useContext, ReactNode } from 'react';
 
 interface QuizContextType {
-  startQuizByBank: (bankId: string, mode?: 'challenge' | 'normal') => Promise<void>;
+  startQuizByBank: (bankId: string) => Promise<void>;
   startChallengeQuiz: (challengeId: string, bankId: string) => Promise<void>;
 }
 
 const QuizContext = createContext<QuizContextType | undefined>(undefined);
 
-export const QuizProvider: React.FC<{ 
-  children: ReactNode; 
-  startQuizByBank: (bankId: string, mode?: 'challenge' | 'normal') => Promise<void>;
+export const QuizProvider: React.FC<{
+  children: ReactNode;
+  startQuizByBank: (bankId: string) => Promise<void>;
   startChallengeQuiz: (challengeId: string, bankId: string) => Promise<void>;
 }> = ({ children, startQuizByBank, startChallengeQuiz }) => {
   return (

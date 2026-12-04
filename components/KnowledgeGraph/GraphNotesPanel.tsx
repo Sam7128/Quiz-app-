@@ -9,21 +9,6 @@ import {
 } from 'lucide-react';
 import { GRAPH_LIMITS } from '@/types/graphTypes';
 
-// 節點改名處理：將筆記的 key 從舊 title 轉移為新 title
-export function renameNoteKey(
-  notes: Record<string, string>,
-  oldTitle: string,
-  newTitle: string
-): Record<string, string> {
-  if (!oldTitle || !newTitle || oldTitle === newTitle) return notes;
-  const updated = { ...notes };
-  if (updated[oldTitle] !== undefined) {
-    updated[newTitle] = updated[oldTitle];
-    delete updated[oldTitle];
-  }
-  return updated;
-}
-
 interface MenuBarProps {
   editor: ReturnType<typeof useEditor>;
 }

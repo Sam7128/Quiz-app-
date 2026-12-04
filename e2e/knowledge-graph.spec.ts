@@ -5,15 +5,9 @@ test.describe('知識圖模組 V2 E2E 測試', () => {
     // 進入首頁
     await page.goto('/');
     
-    // 清空 localStorage 並開啟知識圖實驗室功能門禁
+    // 清空 localStorage
     await page.evaluate(() => {
       localStorage.clear();
-      localStorage.setItem('mindspark_settings', JSON.stringify({
-        restBreakInterval: 20,
-        betaFeatures: {
-          knowledgeGraph: true
-        }
-      }));
     });
 
     // 訪客登入
@@ -72,7 +66,7 @@ test.describe('知識圖模組 V2 E2E 測試', () => {
     await page.getByTitle('自由拖曳模式').click();
     await expect(page.getByTitle('自由拖曳模式')).toHaveClass(/text-cyan/);
 
-    await page.locator('input[type="file"][accept*="image/png"]').setInputFiles('public/battle/hero.png');
+    await page.locator('input[type="file"][accept*="image/png"]').setInputFiles('e2e/fixtures/hero.png');
     await expect(page.locator('.react-flow__node-image')).toHaveCount(1);
     await expect(page.locator('.react-flow__node-image')).toContainText('hero');
     await page.waitForTimeout(11_000);

@@ -1,7 +1,9 @@
 import { useCallback, useEffect, useRef } from 'react';
 import type { Edge as RFEdge, Node as RFNode } from '@xyflow/react';
 import type { GraphDocument, ReadingMode, BackgroundOpacity, LayoutMode, GraphThemePresetId } from '@/types/graphTypes';
-import { saveGraph } from '@/services/graphStorage';
+import { saveGraph, getRawGraphsBackup, clearAllGraphsStorage } from '@/services/graphStorage';
+
+export { getRawGraphsBackup, clearAllGraphsStorage };
 import { fromRFNodes, fromRFEdges } from '@/components/KnowledgeGraph/graphUtils';
 import { useToast } from '@/contexts/ToastContext';
 import { translateGraphError } from '@/components/KnowledgeGraph/KnowledgeGraphWorkspace';
@@ -71,7 +73,7 @@ export function useGraphStorage(
       backgroundOpacity: cur.bgOpacity,
       layoutMode: cur.layoutMode,
       theme: cur.theme,
-      viewState: { ...cur.graph.viewState, readingMode: cur.readingMode, bgOpacity: cur.bgOpacity },
+      viewState: { ...cur.graph.viewState, readingMode: cur.readingMode },
       updatedAt: new Date().toISOString(),
     };
     

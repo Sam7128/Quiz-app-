@@ -263,12 +263,11 @@ export const NodeEditPanel: React.FC<NodeEditPanelProps> = ({
           <button
             type="button"
             onClick={() => {
-              // ponytail: retain fontWeight beside canonical bold for schema-v2 readers until the 2026-10-01 migration window closes.
-              const bold = !(data.bold ?? data.fontWeight === 'bold');
-              onUpdate(nodeId, { bold, fontWeight: bold ? 'bold' : 'normal' });
+              const bold = !data.bold;
+              onUpdate(nodeId, { bold });
             }}
             className={`w-full p-1.5 rounded text-xs font-medium transition-colors ${
-              (data.bold ?? data.fontWeight === 'bold')
+              data.bold
                 ? 'bg-amber-100 text-amber-700 dark:bg-amber-900/30 dark:text-amber-300'
                 : 'bg-slate-100 dark:bg-slate-700 text-slate-600 dark:text-slate-400 hover:bg-slate-200 dark:hover:bg-slate-600'
             }`}

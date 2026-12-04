@@ -2,7 +2,9 @@ import React, { Suspense, useCallback } from 'react';
 import type { User } from '@supabase/supabase-js';
 import { AnimatePresence, motion } from 'framer-motion';
 import { AppAction, AppView, BankMetadata, Folder, MistakeLog, Question, QuizMode, QuizState } from '../types';
-import { ChunkMeta, ChunkedPracticeSession, MistakeDetail, SavedQuizProgress } from '../types/battleTypes';
+import { ChunkMeta, ChunkedPracticeSession, MistakeDetail, SavedQuizProgress, ChallengeSubmitStatus } from '../types/battleTypes';
+import type { UseChallengesReturn } from '../hooks/useChallenges';
+import { useConfirm } from '../hooks/useConfirm';
 import { QuizResult } from './QuizResult';
 import { Dashboard } from './Dashboard';
 import { QuizCard } from './QuizCard';
@@ -85,9 +87,12 @@ interface AppContentProps {
         handleAnswer: (isCorrect: boolean, answer: string | string[]) => void;
         nextQuestion: () => void;
         trackQuizCompletion: (data: { score: number, totalQuestions: number }) => Promise<void>;
-        startQuizByBank: (bankId: string, mode?: 'challenge' | 'normal') => Promise<void>;
+        startQuizByBank: (bankId: string) => Promise<void>;
         settleCurrentSession: (reason?: string) => Promise<boolean>;
+        challengeSubmitStatus: ChallengeSubmitStatus;
+        retryChallengeSubmission: () => Promise<boolean>;
     };
+    challengesState: UseChallengesReturn;
     chunkedPractice: {
       activeSessions: ChunkedPracticeSession[];
       chunkSizeOptions: readonly number[];
@@ -123,18 +128,44 @@ export const AppContent: React.FC<AppContentProps> = ({
     state,
     actions,
     quizEngine,
+    challengesState,
     chunkedPractice,
     repository
 }) => {
     const { view, gameMode } = state;
     const toast = useToast();
+    const confirmDialog = useConfirm();
+
+    const confirmLeaveUnsubmittedChallenge = useCallback(async (): Promise<boolean> => {
+        const hasUnsubmittedChallenge =
+            quizEngine.quizState.mode === 'challenge' &&
+            Boolean(quizEngine.quizState.challengeId) &&
+            quizEngine.quizState.isFinished &&
+            quizEngine.challengeSubmitStatus !== 'submitted';
+
+        if (!hasUnsubmittedChallenge) {
+            return true;
+        }
+
+        return confirmDialog({
+            title: '挑戰成績尚未送出',
+            message: '目前的挑戰成績尚未送出，確定要離開嗎？',
+        });
+    }, [
+        confirmDialog,
+        quizEngine.challengeSubmitStatus,
+        quizEngine.quizState.challengeId,
+        quizEngine.quizState.isFinished,
+        quizEngine.quizState.mode
+    ]);
 
     const handleHeaderNavigate = useCallback(async (nextView: AppView) => {
         if (view === 'quiz' || view === 'mistakes') {
+            if (!await confirmLeaveUnsubmittedChallenge()) return;
             await quizEngine.handleExitQuiz();
         }
         actions.handleViewChange(nextView);
-    }, [actions, quizEngine, view]);
+    }, [actions, confirmLeaveUnsubmittedChallenge, quizEngine, view]);
 
     if (loading) {
         return (
@@ -163,7 +194,16 @@ export const AppContent: React.FC<AppContentProps> = ({
                             totalQuestions={quizEngine.quizState.totalQuestions}
                             wrongQuestions={quizEngine.quizState.activeQuestions.filter((q) => quizEngine.quizState.wrongQuestionIds.includes(String(q.id)))}
                             userAnswerMap={quizEngine.quizState.userAnswerMap}
+                            challengeId={quizEngine.quizState.challengeId}
+                            challengeSubmitStatus={quizEngine.challengeSubmitStatus}
+                            onRetryChallengeSubmit={quizEngine.retryChallengeSubmission}
+                            onReturnToSocial={async () => {
+                                if (!await confirmLeaveUnsubmittedChallenge()) return;
+                                await quizEngine.handleExitQuiz();
+                                actions.handleViewChange('social');
+                            }}
                             onRetry={async () => {
+                                if (!await confirmLeaveUnsubmittedChallenge()) return;
                                 const settled = await quizEngine.settleCurrentSession('retry');
                                 if (!settled) {
                                     toast.warning('學習統計儲存失敗，請稍後重試');
@@ -177,6 +217,7 @@ export const AppContent: React.FC<AppContentProps> = ({
                                 );
                             }}
                             onRestart={async () => {
+                                if (!await confirmLeaveUnsubmittedChallenge()) return;
                                 const settled = await quizEngine.settleCurrentSession('restart');
                                 if (!settled) {
                                     toast.warning('學習統計儲存失敗，請稍後重試');
@@ -190,6 +231,7 @@ export const AppContent: React.FC<AppContentProps> = ({
                                 );
                             }}
                             onHome={async () => {
+                                if (!await confirmLeaveUnsubmittedChallenge()) return;
                                 await quizEngine.settleCurrentSession('home');
                                 await quizEngine.handleExitQuiz();
                             }}
@@ -262,7 +304,7 @@ export const AppContent: React.FC<AppContentProps> = ({
                     onMistakesUpdate={() => actions.setMistakeLog(repository.getMistakeLog())}
                 /></ErrorBoundary>;
             case 'guide': return <ErrorBoundary fallbackTitle="AI 指引發生錯誤"><AIPromptGuide /></ErrorBoundary>;
-            case 'social': return <ErrorBoundary fallbackTitle="社群發生錯誤"><Social /></ErrorBoundary>;
+            case 'social': return <ErrorBoundary fallbackTitle="社群發生錯誤"><Social challengesState={challengesState} /></ErrorBoundary>;
             case 'graph': return (
                 <ErrorBoundary fallbackTitle="知識圖發生錯誤">
                     <Suspense fallback={<SkeletonLoader />}>

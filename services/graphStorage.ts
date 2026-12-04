@@ -1,8 +1,9 @@
 import type { GraphDocument, GraphNode, GraphNodeData, GraphEdge, GraphViewState, FontSize, GraphNodeType, ReadingMode, BackgroundOpacity, LayoutMode, GraphThemePresetId } from '@/types/graphTypes';
 import { GRAPH_LIMITS, DEFAULT_VIEW_STATE, DEFAULT_NODE_COLORS, GraphErrorCode, GraphWarningCode } from '@/types/graphTypes';
 import { isSafeGraphImageDataUrl } from '@/services/graphImage';
+import { STORAGE_KEYS } from '@/services/storage';
 
-const GRAPHS_STORAGE_KEY = 'mindspark_graphs';
+const GRAPHS_STORAGE_KEY = STORAGE_KEYS.GRAPHS;
 const GRAPH_MIGRATION_BACKUP_KEY = 'mindspark_graphs_backup_pre_v3_cleanup';
 
 export interface MutationResult {
@@ -67,8 +68,20 @@ export function getGraphs(): GraphDocument[] {
   return normalizedGraphs;
 }
 
-export function getGraphById(id: string): GraphDocument | null {
-  return getGraphs().find((g) => g.id === id) ?? null;
+export function getRawGraphsBackup(): string {
+  try {
+    return localStorage.getItem(GRAPHS_STORAGE_KEY) ?? '';
+  } catch {
+    return '';
+  }
+}
+
+export function clearAllGraphsStorage(): void {
+  try {
+    localStorage.removeItem(GRAPHS_STORAGE_KEY);
+  } catch {
+    // Ignore storage errors during reset
+  }
 }
 
 // ── Write ───────────────────────────────────────────────────────────
@@ -335,6 +348,10 @@ function normalizeGraphDocument(value: unknown): NormalizedGraphResult | null {
   const notes = sourceVersion < 2 ? buildLegacyNotes(nodes) : rawNotes;
   const rawBackgroundOpacity = value.backgroundOpacity;
   const legacyOpacity = rawViewState.bgOpacity;
+  const hasLegacyViewStateOpacity = rawViewState.bgOpacity !== undefined;
+  const hasLegacyNodeFontWeight = rawNodes.some(
+    (node) => isRecord(node) && isRecord(node.data) && node.data.fontWeight !== undefined,
+  );
   const backgroundOpacity = isBackgroundOpacity(rawBackgroundOpacity)
     ? rawBackgroundOpacity
     : legacyOpacity === 'opaque' || legacyOpacity === 'solid'
@@ -365,7 +382,9 @@ function normalizeGraphDocument(value: unknown): NormalizedGraphResult | null {
       || !isBackgroundOpacity(rawBackgroundOpacity)
       || !isLayoutMode(value.layoutMode)
       || !isGraphThemePresetId(value.theme)
-      || edges.length !== normalizedEdges.length,
+      || edges.length !== normalizedEdges.length
+      || hasLegacyViewStateOpacity
+      || hasLegacyNodeFontWeight,
   };
 }
 
@@ -374,8 +393,7 @@ function normalizeViewState(value: Record<string, unknown>): GraphViewState {
   const zoom = typeof value.zoom === 'number' && Number.isFinite(value.zoom) ? value.zoom : DEFAULT_VIEW_STATE.zoom;
   const panX = typeof value.panX === 'number' && Number.isFinite(value.panX) ? value.panX : DEFAULT_VIEW_STATE.panX;
   const panY = typeof value.panY === 'number' && Number.isFinite(value.panY) ? value.panY : DEFAULT_VIEW_STATE.panY;
-  const bgOpacity = value.bgOpacity === 'opaque' ? 'solid' : isBackgroundOpacity(value.bgOpacity) ? value.bgOpacity : DEFAULT_VIEW_STATE.bgOpacity;
-  return { readingMode, zoom, panX, panY, bgOpacity };
+  return { readingMode, zoom, panX, panY };
 }
 
 function normalizeGraphNode(value: unknown): GraphNode | null {
@@ -385,6 +403,11 @@ function normalizeGraphNode(value: unknown): GraphNode | null {
   const data = value.data;
   const title = typeof data.title === 'string' ? data.title : '';
   const fontSize = isFontSize(data.fontSize) ? data.fontSize : 'md';
+  const bold = typeof data.bold === 'boolean'
+    ? data.bold
+    : data.fontWeight === 'bold'
+      ? true
+      : undefined;
   const nodeData: GraphNodeData = {
     title,
     definition: typeof data.definition === 'string' ? data.definition : undefined,
@@ -392,8 +415,7 @@ function normalizeGraphNode(value: unknown): GraphNode | null {
     color: typeof data.color === 'string' ? data.color : DEFAULT_NODE_COLORS[0],
     fontSize,
     label: typeof data.label === 'string' ? data.label : undefined,
-    bold: typeof data.bold === 'boolean' ? data.bold : undefined,
-    fontWeight: data.fontWeight === 'bold' ? 'bold' : data.fontWeight === 'normal' ? 'normal' : undefined,
+    bold,
     customColor: typeof data.customColor === 'boolean' ? data.customColor : undefined,
     imageUrl: typeof data.imageUrl === 'string' && isValidImageUrl(data.imageUrl) ? data.imageUrl : undefined,
     imageDataUrl: typeof data.imageDataUrl === 'string' && isSafeGraphImageDataUrl(data.imageDataUrl) ? data.imageDataUrl : undefined,

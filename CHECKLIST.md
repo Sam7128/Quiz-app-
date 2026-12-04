@@ -3,6 +3,15 @@
 此文件用於追蹤專案開發進度、待辦事項與已完成項目。
 
 ## 🟡 進行中 (In Progress)
+- [x] **[Challenge Closure & Test Hygiene]** `challenge-closure-and-test-hygiene` Group 1～7 實作與全量收斂完成
+    - [x] Group 1: Supabase 挑戰 RLS、`guard_challenges_direct_insert`/`guard_challenges_direct_update` triggers、`submit_challenge_score` RPC migration 與雙身份驗證腳本
+    - [x] Group 2 & 3: `SavedQuizProgress` 完賽待交分狀態、`useQuizEngine` 階段隔離重試、`AppSessionContainer` 單一 `useChallenges`、假 UUID 清理與 UI 閉環
+    - [x] Group 4: `Login`/`ChallengeModal`/`AppSessionContainer`/`QuizCard`/`KnowledgeGraphWorkspace` 跨層解耦與 1000ms `revokeObjectURL` 多計時器清理
+    - [x] Group 5: 重寫 `security_audit`/`security_hardening` E2E 消滅假綠燈，修復 `useBattleSystem.test.ts`、`battle-flow` key、V1 mock 與 `social.smoke.test.ts`
+    - [x] Group 6: 移除 KG V2 `fontWeight`/`bgOpacity` 雙寫（保留單向遷移）、清理 `betaFeatures`、6 孤兒函式、11 別名、死 key/CSS、`setup.test.ts`、精簡 4 成就並搬移 `hero.png` 至 `e2e/fixtures/`
+    - [x] Group 7: `tsc` 0 錯、76 檔 578 測全綠、`knip` 0 報錯、79 資產通過、`vite build` 通過、security_hardening E2E 5/5、Staging Anon RPC/RLS 實機探針通過、`openspec validate --strict` 通過
+    - [x] `challenge-closure-and-test-hygiene` 已歸檔至 `openspec/changes/archive/2026-12-05-challenge-closure-and-test-hygiene/`；保留 Q7M9、R4X8 兩份獨立審計報告
+- [x] **[Plan Stress Test]** `challenge-closure-and-test-hygiene` 完成 code-grounded 壓力審查，另存時間戳報告與 Profile B benchmark，原報告保留
 - [x] **[P0 Data Sync & Session Hardening]** `p0-data-sync-and-session-hardening` Group 0～4 實作與驗證完成
     - [x] Group 0: 訪客登入接線 (`onExitGuestMode`)、`calculateNextInterval` `Math.round()`、`getGameMode()` 守衛、清理 `remediate-cross-verification-defects/`
     - [x] Group 1: SM-2 雲端 hydrate 與 `dirty_sr`、`WriteResult` 錯誤契約與 60s 半開熔斷、`saveQuestions` 本地對稱、`saveChunkDraft` 移除 `isRewind`、`record_study_session_atomic` SQL & `runWithSyncLock` 續期

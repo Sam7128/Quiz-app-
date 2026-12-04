@@ -25,10 +25,6 @@ const BASE_NAV_ITEMS: { id: AppView; label: string; icon: LucideIcon }[] = [
   { id: 'social', label: '社群', icon: Users },
 ];
 
-function getNavItems(): { id: AppView; label: string; icon: LucideIcon }[] {
-  return BASE_NAV_ITEMS;
-}
-
 export const AppHeader: React.FC<AppHeaderProps> = ({
   view, gameMode, user, banks, editingBankId, selectedQuizBankIds,
   onNavigate, onOpenSettings, onSignOut, onLoginRedirect
@@ -61,7 +57,7 @@ export const AppHeader: React.FC<AppHeaderProps> = ({
           </div>
         </div>
         <nav className="hidden md:flex items-center gap-2">
-          {getNavItems().map(item => (
+          {BASE_NAV_ITEMS.map(item => (
             <button
               key={item.id}
               onClick={() => onNavigate(item.id)}

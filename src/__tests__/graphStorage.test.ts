@@ -1,7 +1,6 @@
 import { describe, it, expect, beforeEach, vi } from 'vitest';
 import {
   getGraphs,
-  getGraphById,
   saveGraph,
   deleteGraph,
   createNewGraph,
@@ -233,16 +232,6 @@ describe('graphStorage', () => {
       expect(result.error).toBe(GraphErrorCode.MAX_EDGES_EXCEEDED);
     });
 
-    it('getGraphById returns correct graph', () => {
-      const g = createNewGraph('Find Me');
-      saveGraph(g);
-      expect(getGraphById(g.id)?.name).toBe('Find Me');
-    });
-
-    it('getGraphById returns null for missing ID', () => {
-      expect(getGraphById('nonexistent')).toBeNull();
-    });
-
     it('deleteGraph removes graph', () => {
       const g = createNewGraph('Delete Me');
       saveGraph(g);
@@ -329,7 +318,19 @@ describe('graphStorage', () => {
         id: 'v2-graph-id',
         schemaVersion: 2,
         name: 'V2 Graph',
-        nodes: [],
+        nodes: [
+          {
+            id: 'legacy-bold-node',
+            position: { x: 10, y: 20 },
+            data: {
+              title: 'Legacy Bold',
+              color: '#3B82F6',
+              fontSize: 'md',
+              fontWeight: 'bold',
+            },
+            type: 'concept',
+          },
+        ],
         edges: [],
         viewState: {
           readingMode: 'expand-all',
@@ -353,11 +354,14 @@ describe('graphStorage', () => {
       expect(migrated.layoutMode).toBe('free');
       expect(migrated.theme).toBe('classic');
       expect(migrated.notes).toEqual(v2Graph.notes);
-      expect(migrated.viewState.bgOpacity).toBe('solid');
+      expect(migrated.nodes[0].data.bold).toBe(true);
+      expect((migrated.viewState as unknown as Record<string, unknown>).bgOpacity).toBeUndefined();
 
       const persisted = JSON.parse(store['mindspark_graphs']) as Array<Record<string, unknown>>;
       expect(persisted[0].schemaVersion).toBe(3);
       expect(persisted[0].unknownFutureField).toBeUndefined();
+      expect((persisted[0].viewState as Record<string, unknown>).bgOpacity).toBeUndefined();
+      expect(JSON.stringify(persisted[0])).not.toContain('fontWeight');
     });
 
     it('throws Fatal Error during migration failure and does not overwrite localStorage', () => {
@@ -602,7 +606,7 @@ describe('graphStorage', () => {
       expect(graphs[0].notes['React']).toBe('<p>A &lt; library &gt; &amp; &quot;Facebook&quot;</p><p>Details &#39;here&#39;</p>');
     });
 
-    it('throws migration error in getGraphById and deleteGraph when migration fails', () => {
+    it('throws migration error in getGraphs and deleteGraph when migration fails', () => {
       const v1Graph = {
         id: 'v1-graph-id',
         schemaVersion: 1,
@@ -633,8 +637,8 @@ describe('graphStorage', () => {
         throw new DOMException('quota exceeded', 'QuotaExceededError');
       });
 
-      // getGraphById should throw error rather than returning null
-      expect(() => getGraphById('v1-graph-id')).toThrow();
+      // getGraphs should throw error rather than silently swallowing migration failure
+      expect(() => getGraphs()).toThrow();
 
       // Re-mock for deleteGraph since mockImplementationOnce is exhausted
       localStorageMock.setItem.mockImplementationOnce(() => {
@@ -643,32 +647,6 @@ describe('graphStorage', () => {
 
       // deleteGraph should throw error rather than returning mutation result
       expect(() => deleteGraph('v1-graph-id')).toThrow();
-    });
-  });
-
-  describe('Milestone 3 - renameNoteKey', () => {
-    it('transfers note content from old title key to new title key', async () => {
-      const { renameNoteKey } = await import('../../components/KnowledgeGraph/GraphNotesPanel');
-      const notes = {
-        'React': '<p>React is awesome</p>',
-        'Vue': '<p>Vue is nice</p>',
-      };
-
-      const updated = renameNoteKey(notes, 'React', 'React Native');
-      expect(updated['React Native']).toBe('<p>React is awesome</p>');
-      expect(updated['React']).toBeUndefined();
-      expect(updated['Vue']).toBe('<p>Vue is nice</p>');
-    });
-
-    it('returns unchanged notes if oldTitle or newTitle is empty or identical', async () => {
-      const { renameNoteKey } = await import('../../components/KnowledgeGraph/GraphNotesPanel');
-      const notes = {
-        'React': '<p>React is awesome</p>',
-      };
-
-      expect(renameNoteKey(notes, '', 'Vue')).toEqual(notes);
-      expect(renameNoteKey(notes, 'React', '')).toEqual(notes);
-      expect(renameNoteKey(notes, 'React', 'React')).toEqual(notes);
     });
   });
 });

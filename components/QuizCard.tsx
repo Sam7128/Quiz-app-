@@ -1,9 +1,6 @@
 import React, { useState, useEffect, useMemo, useRef } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
 import { Question } from '../types';
-import {
-  getUserSettings
-} from '../services/storage';
 import { Lightbulb, CheckCircle, XCircle, ArrowRight, CheckSquare, Square, Volume2, VolumeX, Trophy } from 'lucide-react';
 import { AIHelper } from './AIHelper';
 import { useKeyboardShortcuts } from '../hooks/useKeyboardShortcuts';
@@ -14,6 +11,7 @@ import { MiniTimer } from './MiniTimer';
 import { RestBreakModal } from './RestBreakModal';
 import { AchievementsModal } from './AchievementsModal';
 import { useAchievements } from '../hooks/useAchievements';
+import { useUserSettings } from '../hooks/useUserSettings';
 import { isMultipleAnswer } from '../utils/typeGuards';
 import { ChunkMeta } from '../types/battleTypes';
 
@@ -101,6 +99,7 @@ const QuizCardComponent: React.FC<QuizCardProps> = ({
   };
 
   const { unlockedIds } = useAchievements();
+  const { getUserSettings } = useUserSettings();
 
   // Timer Effect
   useEffect(() => {

@@ -1,6 +1,6 @@
 import React, { useState } from 'react';
-import { supabase } from '../services/supabase';
 import { BrainCircuit, Mail, Lock, User, ArrowRight, Loader2, LogIn, Sparkles } from 'lucide-react';
+import { useAuth } from '../contexts/AuthContext';
 import { useToast } from '../contexts/ToastContext';
 
 interface LoginProps {
@@ -8,6 +8,7 @@ interface LoginProps {
 }
 
 export const Login: React.FC<LoginProps> = ({ onGuestMode }) => {
+  const { signInWithPassword, signUp } = useAuth();
   const toast = useToast();
   const [loading, setLoading] = useState(false);
   const [isSignUp, setIsSignUp] = useState(false);
@@ -29,23 +30,12 @@ export const Login: React.FC<LoginProps> = ({ onGuestMode }) => {
       }
 
       if (isSignUp) {
-        const { error } = await supabase.auth.signUp({
-          email,
-          password,
-          options: {
-            data: {
-              full_name: username,
-            }
-          }
-        });
+        const { error } = await signUp(email, password, username);
         if (error) throw error;
         toast.success('註冊成功！請檢查電子郵件確認信（若有開啟驗證）或直接嘗試登入。');
         setIsSignUp(false);
       } else {
-        const { error } = await supabase.auth.signInWithPassword({
-          email,
-          password,
-        });
+        const { error } = await signInWithPassword(email, password);
         if (error) throw error;
       }
     } catch (err: unknown) {
